@@ -1,3 +1,5 @@
+> **在线阅读**：[单页完整版 Markdown（浏览器直接预览）](openobserve-study-guide-full.md) · [Kindle EPUB 下载（2:1 等宽字体）](openobserve-study-guide-zh-CN.epub)
+
 # OpenObserve 深度解析：原理博客、核心源码导读与术语表
 
 这是一套面向后端工程师、可观测性平台开发者与 Rust 系统学习者的 **OpenObserve 深度研读指南**。全书基于克隆到本地的 OpenObserve `v0.93.0`（Rust Edition 2024，42 个 Cargo workspace crate）真实源码编写，每一处架构论断、模块路径与核心代码片段都与仓库源码一一对应。
