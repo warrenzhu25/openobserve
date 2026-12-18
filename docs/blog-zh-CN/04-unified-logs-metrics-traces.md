@@ -23,7 +23,7 @@
 
 **PromQL** 是 Prometheus 发明的专用时序查询语言。很多只懂 SQL 的开发者常以为“把 PromQL 翻译成 SQL 不就行了？”——真动手写过的人都会崩溃，因为 PromQL 藏着三个让标准 SQL 极其别扭的原生语义：
 1. **Counter Reset（计数器重置处理）**：`http_requests_total` 是一个单调递增的计数器，但服务重启时会瞬间归零（如 `1000 → 1050 → 12 → 60`）。PromQL 的 `rate(http_requests_total[5m])` 必须自动识别 `1050 → 12` 是一次进程重启，把实际增量正确算作 `(1050 - 1000) + 12 + (60 - 12)`，而不是算出一个荒谬的负数！
-2. **默认 5 分钟回看窗口（`lookback_delta`）**：采集器每 15 秒抓一次点，可能和查询时间戳网格差了 3 秒。PromQL 在任意求值时间点 `t`，必须自动向前最多回看 5 分钟找到最新有效采样点，且若遇到 Prometheus 特殊的 `StaleNaN` 标记则立刻判定序列已下线。
+2. **默认 5 分钟回看窗口（`lookback_delta`）**：采集器每 15 秒抓一次点，可能和查询时间戳网格差了 3 秒。PromQL 在任意求值时间点 `t`，必须自动向前最多回看 5 分钟找到最新有效采样点，且若遇到 Prometheus 特殊的 `StaleNaN`（陈旧下线浮点标记值）则立刻判定序列已下线。
 3. **多维向量对齐（Vector Matching）**：两个不同指标相除（例如 `errors / on(service, env) group_left requests`）涉及复杂的多对一标签集合匹配语义。
 
 ### 2. 基数爆炸（High Cardinality）
@@ -38,7 +38,7 @@
 
 ### 4. RUM（Real User Monitoring，真实用户监控）
 
-后端指标和日志一切正常，但用户依然抱怨“页面打不开、点结算按钮没反应”——这就是前端盲区。**RUM** 通过在浏览器或移动端嵌入轻量级 SDK，直接采集真实用户侧的页面性能指标（Web Vitals：LCP、FID/INP、CLS）、JavaScript 报错堆栈、Fetch/XHR 接口耗时、用户点击事件流、**Session Replay（DOM 录像回放）** 以及产品转化漏斗，并通过注入 W3C `traceparent` HTTP 头把前端一次点击直接串联到后端的 `trace_id`。
+后端指标和日志一切正常，但用户依然抱怨“页面打不开、点结算按钮没反应”——这就是前端盲区。**RUM** 通过在浏览器或移动端嵌入轻量级 SDK（软件开发工具包），直接采集真实用户侧的页面性能指标（Web Vitals：LCP 最大内容绘制、FID/INP 交互延迟、CLS 布局偏移）、JavaScript 报错堆栈、Fetch/XHR（浏览器异步请求）接口耗时、用户点击事件流、**Session Replay（DOM 网页结构录像回放）** 以及产品转化漏斗，并通过注入 W3C（万维网联盟）标准 `traceparent` HTTP 追踪头把前端一次点击直接串联到后端的 `trace_id`。
 
 ---
 
@@ -50,10 +50,10 @@ OpenObserve 把所有可观测性信号合而为一的核心抽象极其干净�
 | :--- | :--- | :--- |
 | `Logs` | 半结构化日志与事件流 | 应用日志、网关访问日志、安全审计日志、RUM 事件与报错流 |
 | `Metrics` | 指标时间序列流（每个指标名对应一个独立 Stream） | Prometheus / OTLP 监控大盘、容量规划与阈值告警 |
-| `Traces` | 分布式链路 Span 流 | 微服务调用瀑布流、慢查询下钻、GenAI/LLM 调用追踪 |
+| `Traces` | 分布式链路 Span 流 | 微服务调用瀑布流、慢查询下钻、GenAI/LLM（大语言模型）调用追踪 |
 | `Profiles` | 持续性能剖析流（扩展枚举类型） | 生产环境 CPU / 内存分配火焰图分析 |
-| `ServiceGraph` | 自动推导的服务依赖拓扑流（企业版/扩展能力） | 微服务上下游调用拓扑图与 RED 黄金指标 |
-| `EnrichmentTables` | 静态/动态维表流 | GeoIP 地址库、CMDB 资产映射、错误码中文说明，供 VRL 富化 |
+| `ServiceGraph` | 自动推导的服务依赖拓扑流（企业版/扩展能力） | 微服务上下游调用拓扑图与 RED（请求率/错误率/耗时）黄金指标 |
+| `EnrichmentTables` | 静态/动态维表流 | GeoIP（IP 地理库）、CMDB（运维资产配置库）、错误码中文说明，供 VRL 富化 |
 
 （此外内部还定义了 `Filelist`、`Metadata`、`Index` 三类系统内部流类型，用于元数据转储与索引管理。）
 
@@ -62,8 +62,8 @@ OpenObserve 把所有可观测性信号合而为一的核心抽象极其干净�
 
 这一统一设计直接带来了四重结构性红利：
 1. **一套写入底座**：全部信号复用同一套 Ingester 分片 WAL、Arrow MemTable 与三道熔断器；
-2. **一套生命周期治理**：全部信号复用同一套 Compactor 合并引擎与两阶段 Retention 延迟删除；
-3. **一套权限与控制面**：一套 RBAC 权限、一套组织多租户隔离、一套 S3 桶、一套告警与看板平台；
+2. **一套生命周期治理**：全部信号复用同一套 Compactor 合并引擎与两阶段 Retention（数据留存期）延迟删除；
+3. **一套权限与控制面**：一套 RBAC（基于角色的访问控制）权限、一套组织多租户隔离、一套 S3 桶、一套告警与看板平台；
 4. **原生跨信号关联**：因为 Logs、Metrics、Traces、RUM 全部躺在同一个 DataFusion 可见的 Parquet 湖里，工程师可以直接写一条标准 SQL 把前端 RUM 报错、后端 Logs 堆栈和 Traces Span 耗时按 `trace_id` 关联分析！
 
 ```text
@@ -104,7 +104,7 @@ OpenObserve 把所有可观测性信号合而为一的核心抽象极其干净�
 
 写入时，只要当前指标流的 Schema 符合上述规范，OpenObserve 就会立刻激活 **`ColumnarStream` 列式快路径**：
 - 直接把 Protobuf 解码出来的数值和标签写入 `ColumnarBuckets`（Arrow 列式构建器），**全程零 JSON 对象创建、零序列化反序列化**；
-- 内部采用基于高速非加密哈希（`foldhash`）的 `hashbrown::HashMap` 映射标签名到列索引，避开 Rust 标准库默认 SipHash 的防碰撞计算开销；
+- 内部采用基于高速非加密哈希（`foldhash`）的 `hashbrown::HashMap` 映射标签名到列索引，避开 Rust 标准库默认抗攻击哈希算法 SipHash 的计算开销；
 - 一旦遇到某些特殊动态类型冲突，再平滑回退到通用 JSON 推导路径，做到性能与 100% 兼容性兼得。
 
 ### 2. 为什么列存对“高基数指标”宽容得多，但仍非毫无代价？
@@ -117,18 +117,18 @@ OpenObserve 把所有可观测性信号合而为一的核心抽象极其干净�
 
 ### 3. 原生 Rust PromQL 引擎 + `TableProvider` 解耦
 
-为了兼容全世界的 Grafana 仪表盘和 Prometheus 告警规则，OpenObserve 没有走脆弱的“PromQL 翻译成 SQL”捷径，而是在 Rust 中基于 `promql-parser` **从零原生实现了完整的 PromQL 求值引擎**，同时通过一个极简的 `TableProvider` trait 与底层存储解耦：
+为了兼容全世界的 Grafana 仪表盘和 Prometheus 告警规则，OpenObserve 没有走脆弱的“PromQL 翻译成 SQL”捷径，而是在 Rust 中基于 `promql-parser` **从零原生实现了完整的 PromQL 求值引擎**，同时通过一个极简的 `TableProvider` trait（Rust 接口抽象）与底层存储解耦：
 
 1. **语法解析与选择器提取**：`promql_parser` 将 PromQL 解析为 AST（`EvalStmt`），`MetricSelectorVisitor` 扫描整棵语法树，提取出所有涉及的指标流名称和标签匹配器（`=`、`!=`、`=~`、`!~`）。
 2. **列存与标签索引极速拉取**：`PromqlContext` 携带查询起止时间（`start`、`end`，当 `start == end` 时自动判定为瞬时查询 Instant Query）、步长（`interval`）以及默认 5 分钟回看窗口（`lookback_delta`），通过 `table_provider` 从底层 Parquet 文件和 Ingester MemTable 拉取命中的样本，并配合**专用指标标签索引（`src/metrics_index/`）**加速响应 Grafana 高频调用的 `/api/v1/series` 和 `/api/v1/label/<name>/values` 元数据接口。
-3. **原生 Rust 时序算子求值**：自底向上原生执行 `rate`（精准处理 Counter Reset）、`increase`、`irate`、`histogram_quantile`（支持 Prometheus **Native Histogram** 指数分桶直方图）、向量二元对齐运算和 `sum` / `avg` / `topk` 聚合，最终输出高度兼容 Prometheus HTTP API 的 `vector` 或 `matrix` 格式。
+3. **原生 Rust 时序算子求值**：自底向上原生执行 `rate`（精准处理 Counter Reset）、`increase`、`irate`、`histogram_quantile`（支持 Prometheus **Native Histogram** 指数分桶直方图）、向量二元对齐运算和 `sum` / `avg` / `topk` 聚合，最终输出高度兼容 Prometheus HTTP API 的 `vector`（瞬时向量）或 `matrix`（时间区间矩阵）格式。
 
 为了直观感受这条路径有多高效，我们走一遍 Grafana 面板发出一条典型 PromQL `sum by (service) (rate(http_requests_total{env="prod"}[5m]))`（查过去 1 小时，步长 60 秒）的执行全过程：
 1. **元数据与分区锁定**：引擎直接锁定 `StreamType::Metrics` 下的 `http_requests_total` 流，扩展起始时间 `start - 5m`（覆盖 `rate[5m]` 所需的左边界窗口），查 `file_list` 仅命中最近 2–3 个小时分区的少量 Parquet 文件；
 2. **极速列裁剪扫描**：从 Parquet 中只读取 `_timestamp`、`value`、`__hash__`、`env`、`service` 这 5 列，其余十几个标签列（如 `pod`、`instance`、`region`）完全不从 S3 拉取；
 3. **按 `__hash__` 紧凑分组计算速率**：因为每条时间序列在写入时就已经算好了 64 位整数 `__hash__`（64 位哈希碰撞概率在百万级序列下可忽略不计），求值器无需在查询期拼接几十字节的标签字符串做哈希表键，直接按 `u64` 哈希值高速分组，依次扫过每个 60 秒网格点完成 Counter Reset 检测与 `rate` 外推（extrapolation），最后按 `service` 累加输出标准的 Prometheus `matrix` 响应。
 
-与此同时，Prometheus 生态近年来力推的 **Native Histogram（原生指数分桶直方图）** 也获得了原生支持：过去为了算接口 P99，每个微服务不得不预定义 15 个静态 `le` 桶（产生 15 条独立时间序列，基数瞬间乘 15）；而 Native Histogram 把所有指数桶紧凑编码在单条时间序列内，OpenObserve 在接入层与 PromQL 引擎中解析这些桶并直接计算高精度分位数，大幅压低序列基数。
+与此同时，Prometheus 生态近年来力推的 **Native Histogram（原生指数分桶直方图）** 也获得了原生支持：过去为了算接口 P99，每个微服务不得不预定义 15 个静态 `le`（less than or equal，分桶上界）桶（产生 15 条独立时间序列，基数瞬间乘 15）；而 Native Histogram 把所有指数桶紧凑编码在单条时间序列内，OpenObserve 在接入层与 PromQL 引擎中解析这些桶并直接计算高精度分位数，大幅压低序列基数。
 
 ### 4. 后台降采样（Downsampling，企业版/规则驱动）
 
@@ -148,8 +148,8 @@ OpenObserve 把 OTLP Span 直接拍平为结构化 Parquet 宽表后，一举拿
    后台计算任务自动分析 Traces 流里的父子 Span 映射关系，自动推导出全公司的 **微服务调用依赖拓扑图**（`ServiceGraph` 流）以及每个服务的 **RED 指标（Rate 请求率、Errors 错误率、Duration 耗时分布）**——哪怕某些老旧业务服务根本没有埋点 Prometheus 指标，只要接了 OTLP Trace，照样自动长出完整的服务监控大盘！
 3. **原生 GenAI / LLM 链路语义富化**：
    针对当下爆发的 AI Agent 与大模型应用可观测性需求，OpenObserve 在 Traces 写入管道中原生内建了符合 OpenTelemetry GenAI 语义规范的 **`OtelIngestionProcessor`**：
-   - 自动识别 LLM 推理、向量检索和 Agent 工具调用 Span，归类为 `Generation`、`Embedding`、`Agent`、`Tool` 等观察类型；
-   - 自动提取模型名称（如 GPT/Claude/Gemini 型号）、Prompt/Completion 的 Input & Output Token 消耗量；
+   - 自动识别 LLM 推理、向量检索和 Agent 工具调用 Span，归类为 `Generation`（文本生成）、`Embedding`（向量嵌入）、`Agent`、`Tool` 等观察类型；
+   - 自动提取模型名称（如 GPT/Claude/Gemini 型号）、Prompt（输入提示词）/ Completion（输出补全）的 Input & Output Token 消耗量；
    - 结合组织级模型价格表，在入库阶段直接核算出每一次 AI 调用的实时美元成本，让团队可以直接用 SQL 统计“本周哪个 Agent 工作流烧掉了最多的 Token 费用”。
 
 ---
@@ -194,7 +194,7 @@ LIMIT 50
 ### 统一架构的坦诚权衡
 
 当然，统一底座并不意味着在每一个单项指标上都能无视物理定律击败纯专用内存引擎：
-- **极高频、亚 10 毫秒级指标大屏刷新**：如果你的核心监控大屏包含几百个面板、每 5 秒全体刷新一次，且苛求每一次 PromQL 在 10 ms 内返回，把近 2 小时数据全量常驻内存的 Prometheus 或 VictoriaMetrics 依然比基于对象存储的引擎更敏捷。OpenObserve 借助下一篇将详细拆解的 **多级本地缓存**（内存 + NVMe 磁盘）和 **后台指标降采样**，已将热指标查询压低到几十毫秒级别，但冷数据回源 S3 时的首字节延迟依然客观存在。
+- **极高频、亚 10 毫秒级指标大屏刷新**：如果你的核心监控大屏包含几百个面板、每 5 秒全体刷新一次，且苛求每一次 PromQL 在 10 ms 内返回，把近 2 小时数据全量常驻内存的 Prometheus 或开源时序库 VictoriaMetrics 依然比基于对象存储的引擎更敏捷。OpenObserve 借助下一篇将详细拆解的 **多级本地缓存**（内存 + NVMe 磁盘）和 **后台指标降采样**，已将热指标查询压低到几十毫秒级别，但冷数据回源 S3 时的首字节延迟依然客观存在。
 
 至此，我们已经看清了 OpenObserve 如何把四种信号装进同一套底座。然而一个生产系统真正跑上几天后，真正的考验才刚刚开始：**S3 里不断涌出的小文件如何治理？热查询如何避免反复回源 S3？脏日志怎么实时脱敏？实时告警和定时告警怎么做到不重不漏？**
 

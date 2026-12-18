@@ -1,6 +1,6 @@
 # 第 3 篇：用 DataFusion 查海量日志与指标 —— 四级剪枝、32 字节转置布隆过滤器与 Arrow Flight 分布式扇出
 
-存得再便宜、写得再快，如果线上半夜突发 P0 故障，你在搜索框里敲下一个 `trace_id` 或一条报错关键字，屏幕转圈两分钟都刷不出结果，那这套系统就是一堆废铁。
+存得再便宜、写得再快，如果线上半夜突发 P0（最高级别）严重故障，你在搜索框里敲下一个 `trace_id` 或一条报错关键字，屏幕转圈两分钟都刷不出结果，那这套系统就是一堆废铁。
 
 前两篇我们看到，OpenObserve 抛弃了 Elasticsearch 默认全字段倒排索引，把数据以列式 Parquet/Vortex 文件扔进了 S3。于是所有工程师最核心的疑问浮出水面：**没有常驻内存的全量倒排索引，面对 S3 上动辄几十 TB、几万个冷文件，OpenObserve 凭什么能在几百毫秒到几秒内，精准把你要的那 100 条日志捞出来，或者把过去 24 小时的 P99 延迟算出来？**
 
@@ -18,11 +18,11 @@
 
 **Apache Arrow** 是一套跨语言的**内存列式数据标准**，最基本的数据单元叫做 **`RecordBatch`**（例如每次装 8,192 行数据，按列连续存放在对齐的内存数组里）。
 
-**向量化执行（Vectorized Execution）** 则是直接拿整列数组喂给现代 CPU 的 **SIMD（单指令多数据，如 AVX2 / AVX-512 / NEON）** 指令集：一条 CPU 指令同时比较 8 个甚至 16 个 32 位整数（对于 64 位整数如 `_timestamp` 则是 AVX2 一次 4 个、AVX-512 一次 8 个）！因为数据紧密连续，CPU L1/L2 缓存命中率极高，吞吐量比逐行处理显著高出一个数量级。更重要的是，在 OpenObserve 里，**Ingester MemTable、Parquet 解码结果与 DataFusion 计算算子全部采用同一种 Arrow 内存列式布局**，集群间则通过 Arrow IPC 帧直接流式传输，省去了传统系统里昂贵的行列转换与 JSON/Protobuf 编解码开销。
+**向量化执行（Vectorized Execution）** 则是直接拿整列数组喂给现代 CPU 的 **SIMD（单指令多数据，如 x86 的 AVX2 / AVX-512 与 ARM 的 NEON 指令集）**：一条 CPU 指令同时比较 8 个甚至 16 个 32 位整数（对于 64 位整数如 `_timestamp` 则是 AVX2 一次 4 个、AVX-512 一次 8 个）！因为数据紧密连续，CPU 片上 L1/L2 高速缓存命中率极高，吞吐量比逐行处理显著高出一个数量级。更重要的是，在 OpenObserve 里，**Ingester MemTable、Parquet 解码结果与 DataFusion 计算算子全部采用同一种 Arrow 内存列式布局**，集群间则通过 **Arrow IPC**（进程间零拷贝列式二进制传输格式）帧直接流式传输，省去了传统系统里昂贵的行列转换与 JSON/Protobuf 编解码开销。
 
 ### 2. Apache DataFusion：嵌入式 Rust 查询引擎大脑
 
-自己从零写一套工业级 SQL 引擎（词法语法解析、类型推导、谓词下推、公共子表达式消除、哈希聚合、外部溢写排序、内存配额管理）需要几十人年投入。OpenObserve 深度嵌入了 Rust 生态的事实标准查询引擎 **Apache DataFusion**，它像一套精密的乐高引擎，暴露了完整的扩展钩子（自定义分析/优化规则、自定义标量/聚合函数 UDF/UDAF、自定义数据源 `TableProvider`），让 OpenObserve 可以把全部可观测性专属黑科技直接焊进引擎内核。
+自己从零写一套工业级 SQL 引擎（词法语法解析、类型推导、谓词下推、公共子表达式消除、哈希聚合、外部溢写排序、内存配额管理）需要几十人年投入。OpenObserve 深度嵌入了 Rust 生态的事实标准查询引擎 **Apache DataFusion**，它像一套精密的乐高引擎，暴露了完整的扩展钩子（自定义分析/优化规则、自定义标量/聚合函数 **UDF / UDAF**、自定义数据源 `TableProvider`），让 OpenObserve 可以把全部可观测性专属黑科技直接焊进引擎内核。
 
 ### 3. Bloom Filter（布隆过滤器）的数学直觉
 
@@ -31,7 +31,7 @@
 **布隆过滤器**用极小的二进制位图（Bitset）回答一个二元问题：“**这个值一定不在这个文件里，还是可能在这个文件里？**”
 - 它通过哈希函数把每个出现过的值映射到若干个比特位并置为 `1`；
 - 查询时，只要对应比特位里**有任意一位是 `0`**，就可以 **100% 确定该值绝对不在此文件中**（**零漏判 / Zero False Negatives**），直接把整个 Parquet 文件跳过；
-- 如果所有对应比特位都是 `1`，说明大概率存在（存在极低且可控的误判率，OpenObserve 默认 **`ZO_BLOOM_FILTER_FPP = 0.01`**，即 1% 误判），再去真正打开文件精确核对即可。
+- 如果所有对应比特位都是 `1`，说明大概率存在（存在极低且可控的误判率，OpenObserve 默认 **`ZO_BLOOM_FILTER_FPP = 0.01`**，FPP 即 False Positive Probability 误判率，默认 1%），再去真正打开文件精确核对即可。
 
 假设 1,000 个文件里只有 1 个包含你的 `trace_id`，在 1% 误判率下，布隆过滤器能瞬间帮你排除掉 **989 个无关文件**，I/O 直接砍掉 **98.9%**！
 
@@ -83,6 +83,8 @@ LIMIT 100
   阶段 7: Leader 流式汇聚 RecordBatch -> 全局排序/归并/LIMIT 100
 ```
 
+> **图注（首次出现术语速览）**：`SessionContext`（DataFusion 单次查询的执行会话上下文）；`doc_id`（索引中精确对应到 Parquet 行号的文档编号）；`TopK`（仅保留排序最前 K 条记录的剪枝算子）。
+
 下面我们重点深挖这套链路中最硬核的四个内核机制。
 
 ---
@@ -97,7 +99,7 @@ OpenObserve 并不是把 SQL 原封不动扔给默认 DataFusion，而是通过 
    - 全文检索：`match_all`、`fuzzy_match_all`、`str_match`；
    - 时间直方图：`histogram`、`time_range`、`date_format`；
    - 嵌套 JSON 与数组：`spath`、`arrjoin`、`arrcount` 以及全套 `datafusion-functions-json`；
-   - 安全分析（SIEM）IP 函数：`ip_cidr_contains`、`is_private_ip`、`ip_subnet`；
+   - 安全分析（SIEM，安全信息与事件管理）IP 函数：`ip_cidr_contains`（校验 IP 是否属于指定 CIDR 网段）、`is_private_ip`、`ip_subnet`；
    - 查询期动态转换：`transform_udf`（在查询时动态执行 VRL）、`cipher_udf`（敏感字段动态解密，企业版特性）；
    - 高基数近似聚合：`approx_topk`、`approx_topk_distinct`、`summary_percentile`。
 
@@ -130,7 +132,7 @@ OpenObserve 干脆用 100 多行纯 Rust 手写了一套支持局部 Range GET �
    block_idx = (high * num_blocks) >> 32
    ```
    既避开了耗时几十个 CPU 周期的整数取模指令，又不要求 `num_blocks` 必须是 2 的幂次。
-3. **用 8 个奇数常量 `SALT` 算出 8 位掩码**：取 `hash`（Parquet 规范定义的 `xxh64` 哈希）的低 32 位，分别与 Parquet 规范定义的 8 个 32 位奇数常量做**溢出回绕乘法（`wrapping_mul`，模 2³²）**，各取最高 5 位（`0..31`）作为该 `u32` 里的比特位偏移，得到一个 `[u32; 8]` 掩码（256 位块中每个 `u32` 各置 1 位，共 8 位）。
+3. **用 8 个奇数常量 `SALT` 算出 8 位掩码**：取 `hash`（Parquet 规范定义的极速 64 位非加密哈希 `xxh64`）的低 32 位，分别与 Parquet 规范定义的 8 个 32 位奇数常量做**溢出回绕乘法（`wrapping_mul`，模 2³²）**，各取最高 5 位（`0..31`）作为该 `u32` 里的比特位偏移，得到一个 `[u32; 8]` 掩码（256 位块中每个 `u32` 各置 1 位，共 8 位）。
 4. **10 行零拷贝核对**：从目标 32 字节块按小端序逐个取出 8 个 `u32`，只要有任意一个 `(word & mask[i]) != mask[i]`，立刻返回 `false`——**100% 确定该文件不包含此 `trace_id`！**
 
 ### 3. 点睛之笔：转置 `.bf` 布局 —— 1 次 S3 Range GET 筛掉 256 个文件！
@@ -165,13 +167,13 @@ OpenObserve 在 Compactor 构建布隆过滤器时（受参数 `ZO_BLOOM_FILTER_
 
 ## 五、Tantivy + Puffin 单文件容器与 `SimpleSelectPruner` 提前终止
 
-布隆过滤器专治**高基数精确等值点查**（如 `trace_id = '...'`、`request_id = '...'`、`user_id = '...'`；注意对 `status = 500` 这类低基数字段几乎每个文件都会出现，布隆过滤器帮不上忙），但它无法回答**全文分词检索**（例如 `match_all('connection reset')`）。为此，OpenObserve 为用户明确标记为“全文检索”的列，按需构建了基于 Rust 最强全文引擎 **Tantivy**（启用了 Quickwit 对象存储优化特性）的旁路倒排索引。
+布隆过滤器专治**高基数精确等值点查**（如 `trace_id = '...'`、`request_id = '...'`、`user_id = '...'`；注意对 `status = 500` 这类低基数字段几乎每个文件都会出现，布隆过滤器帮不上忙），但它无法回答**全文分词检索**（例如 `match_all('connection reset')`）。为此，OpenObserve 为用户明确标记为“全文检索”的列，按需构建了基于 Rust 最强全文引擎 **Tantivy**（启用了云原生搜索引擎 Quickwit 的对象存储优化特性）的旁路倒排索引。
 
 ### 1. 为什么用 Iceberg Puffin 打包 Tantivy？
 
 原生 Tantivy 的一个索引段（Segment）包含约 7–8 个零碎文件（`.term` 词典、`.idx` 倒排表与词频、`.pos` 词位置、`.fast` 正排快字段、`.fieldnorm`、`.store`、`.del` 以及 `meta.json` 等）。如果直接把每个 Parquet 对应的这批 Tantivy 文件全扔进 S3，对象数量会暴增约 8 倍，写入 PUT 费和删除开销都会显著放大。
 
-OpenObserve 引入了 Apache Iceberg 生态的 **Puffin 单文件容器格式**（文件扩展名通常为 `.ttv` / `.puffin`）：
+OpenObserve 引入了 **Apache Iceberg**（主流开源云原生数据湖表格式）生态的 **Puffin 单文件容器格式**（文件扩展名通常为 `.ttv` / `.puffin`）：
 - **写入/合并侧**：把一个数据文件对应的全部 Tantivy 内部碎片打包进**单个容器文件**，在文件末尾写入统一的目录偏移 Footer，一次 S3 PUT 搞定。
 - **查询侧**：通过 `CachingDirectory` 和本地 Footer 缓存，查询时先读末尾 Footer，再按需用 HTTP Range GET **只拉取目标关键词对应的那几 KB 词典页和倒排表片段**，免去全量下载整个倒排索引文件的开销。
 
@@ -206,14 +208,14 @@ OpenObserve 在 Tantivy 剪枝阶段设计了极为聪明的 **`SimpleSelectPrun
 1. **Leader 节点（由 Router 将请求代理至某台 Querier 充当 Leader）**：
    - 从 `file_list` 获取候选文件清单，结合目标查询的 `SearchEventType` 自动路由到对应的 `RoleGroup`（人工查日志/大盘走 `Interactive` 组，定时告警/异步导出走 `Background` 组），选出当前健康的 Querier 节点列表；
    - 按 `ZO_FEATURE_QUERY_PARTITION_STRATEGY`（默认 **`file_hash`**，即按文件 ID 一致性哈希分发，也可选 `file_num` 或 `file_size`）将文件列表均匀切分给各 Querier——一致性哈希确保同一批热点文件大概率总被路由到同一台 Querier，大幅抬高该节点的本地磁盘与内存缓存命中率；
-   - 将 DataFusion 物理执行计划通过 `datafusion-proto` 序列化，连同文件分片清单通过 **Arrow Flight（构建在 HTTP/2 gRPC 之上的高性能列式流协议）** 并行扇出到各个 Querier；
+   - 将 DataFusion 物理执行计划通过 `datafusion-proto` 序列化，连同文件分片清单通过 **Arrow Flight（构建在多路复用 HTTP/2 gRPC 之上的高性能列式流协议）** 并行扇出到各个 Querier；
    - 同时，若时间窗口覆盖最近几分钟，Leader 并发向**所有活跃的 Ingester** 扇出查询，实时拉取仍留在 MemTable 与 Immutable 中的热数据。
 2. **Worker 节点（Querier 与 Ingester）**：
    - 收到物理计划后，将计算任务提交到隔离的 **`DATAFUSION_RUNTIME`** 线程池（绝不阻塞 gRPC 或 HTTP 网络线程）；
    - 优先从本地内存/磁盘缓存读取 Parquet 文件，执行过滤、列投影与**第一阶段局部聚合 / 局部 TopK**；
    - 直接把计算产出的 Arrow `RecordBatch` 封装为紧凑的 Arrow IPC 帧通过 Arrow Flight 流式返回给 Leader。
 3. **Leader 最终归并**：
-   - 以异步流式方式汇聚所有 Querier 和 Ingester 返回的中间 `RecordBatch`，在 `DATAFUSION_RUNTIME` 完成最终全局归并聚合、全局排序与 `LIMIT` 截断，以标准 JSON 或流式 SSE 返回前端。
+   - 以异步流式方式汇聚所有 Querier 和 Ingester 返回的中间 `RecordBatch`，在 `DATAFUSION_RUNTIME` 完成最终全局归并聚合、全局排序与 `LIMIT` 截断，以标准 JSON 或流式 **SSE（Server-Sent Events，服务端单向事件流推送）** 返回前端。
 
 ### 流式分页查询（Streaming Search）与超宽时间窗保护
 
@@ -221,7 +223,7 @@ OpenObserve 在 Tantivy 剪枝阶段设计了极为聪明的 **`SimpleSelectPrun
 
 OpenObserve 为此内建了 **分片流式查询（Streaming Search）** 机制：
 - Leader 将 30 天的大时间窗按时间倒序切成若干个自适应子区间（例如先查最近 1 小时、再查 1–6 小时、再查 6–24 小时……）；
-- 每扫完一个子区间，立即通过 **SSE（Server-Sent Events）** 把该时间段的日志直方图桶计数和最新命中行实时推送给前端渲染；
+- 每扫完一个子区间，立即通过 SSE 把该时间段的日志直方图桶计数和最新命中行实时推送给前端渲染；
 - 用户在 **1 秒内就能看到最近几个小时的报错趋势与日志明细**，如果此时已经定位到故障原因，点击“取消查询”即可立刻向所有 Querier 广播取消信号，省下后面 29 天的全部计算与 S3 读取开销！
 
 这是一种极具产品同理心的系统设计：用时间分片流式返回，把冷查询的“体感首屏延迟”从十几秒压低到了亚秒级。

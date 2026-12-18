@@ -57,15 +57,17 @@ OpenObserve 最大的工程红利之一是**平滑演进的拓扑弹性**：初�
                                  +------------------------------+
 ```
 
+> **图注（首次出现术语速览）**：`Load Balancer / Ingress`（云负载均衡器 / Kubernetes 集群入口网关）。
+
 **HA 集群规划四条黄金法则**：
 1. **隔离 `Interactive` 与 `Background` Querier（企业版/多工作组能力）**：通过 `ZO_NODE_ROLE_GROUP=interactive` 和 `background` 物理隔离两套查询池，防止重型定时告警或 30 天报表导出拖垮值班人员的前台排障界面。
-2. **Ingester 必须挂载独立持久卷（StatefulSet PVC）**：用于存放本地 WAL 和未上传的临时 Parquet；其余角色（Router、Querier、Compactor、Scheduler）均为无状态（Querier 仅挂本地高速临时盘 `emptyDir` / Local NVMe 做磁盘缓存），可由 K8s HPA 弹性扩缩——但注意每次 Querier 扩缩容会令一致性哈希重新映射约 `1/N` 的文件归属，引发短暂的缓存冷启动波动，随后命中率迅速恢复。
-3. **PostgreSQL 元数据面独立高可用**：采用主从托管 RDS（如 AWS Aurora / Cloud SQL），开启 PgBouncer 连接池并定期监控 `file_list` 表索引膨胀。
+2. **Ingester 必须挂载独立持久卷（StatefulSet PVC）**：用于存放本地 WAL 和未上传的临时 Parquet；其余角色（Router、Querier、Compactor、Scheduler）均为无状态（Querier 仅挂本地高速临时盘 `emptyDir`——K8s 随 Pod 销毁清空的临时卷——或 Local NVMe 做磁盘缓存），可由 K8s HPA 弹性扩缩——但注意每次 Querier 扩缩容会令一致性哈希重新映射约 `1/N` 的文件归属，引发短暂的缓存冷启动波动，随后命中率迅速恢复。
+3. **PostgreSQL 元数据面独立高可用**：采用主从托管 RDS（云托管关系型数据库，如 AWS Aurora / Cloud SQL），开启 **PgBouncer**（PostgreSQL 轻量级连接池代理）并定期监控 `file_list` 表索引膨胀。
 4. **Compactor 按大流复杂度按需配 `FlattenCompactor`**：若存在深度嵌套 JSON 宽表，可单独拆分 `ZO_NODE_ROLE=flattencompactor` 避免影响常规日志压缩。
 
 ### 3. 模式三：跨区域多集群联邦（SuperCluster，企业版特性，全球化 / PB 级）
 
-对于跨国业务（数据因合规要求必须留在欧盟、北美、亚太各自本地 S3 桶，不能跨境复制），或单一集群数据量突破 PB 级的大厂，OpenObserve 提供了 **SuperCluster（Leader-Follower 联邦架构）**：
+对于跨国业务（数据因合规要求必须留在欧盟、北美、亚太各自本地 S3 桶，不能跨境复制），或单一集群数据量突破 PB（拍字节，1 PB = 1,024 TB）级的大厂，OpenObserve 提供了 **SuperCluster（Leader-Follower 联邦架构）**：
 - 每个区域部署一套独立自治的 Follower 集群，数据就近写入本地 S3 与本地 PostgreSQL，零跨区写流量费；
 - 顶层部署一个轻量级 **SuperCluster Leader**，当总部架构师或安全团队发起全局排查时，Leader 通过 gRPC / Arrow Flight 将查询并行扇出到各区域 Follower 集群，在各区域本地完成剪枝和第一阶段聚合，只把极小的归并结果传回 Leader 汇总展示，兼顾数据主权合规与全球单一视图。
 
@@ -165,7 +167,7 @@ OpenObserve 最大的工程红利之一是**平滑演进的拓扑弹性**：初�
 
 ### 故障 2：高基数 / 宽表 JSON 日志引发 Ingester 或 Querier OOM
 
-- **典型症状**：Ingester 频繁返回 `HTTP 503`（触发 `MemoryTableOverflowError` 熔断）或 Pod 被 K8s `OOMKilled`；Querier 执行某条 `SELECT *` 时内存瞬间打满。
+- **典型症状**：Ingester 频繁返回 `HTTP 503`（触发 `MemoryTableOverflowError` 熔断）或 Pod 被 K8s `OOMKilled`（因内存超限被内核强杀）；Querier 执行某条 `SELECT *` 时内存瞬间打满。
 - **常见根因**：
   1. 某业务服务把动态 UUID、时间戳或 URL 当成了 JSON 对象的 Key（例如 `{"user_89123": {...}}`），导致单个流 Schema 膨胀至数千列，Parquet Writer 为每一列分配独立缓冲区，内存呈线性暴涨；
   2. Querier 的 `ZO_MEMORY_CACHE_DATAFUSION_MEMORY_POOL` 被误设为 `none`，或者同时开启了 `ZO_MEMORY_CACHE_ENABLED=true` 导致堆外/页缓存叠加超限。
@@ -196,18 +198,18 @@ OpenObserve 最大的工程红利之一是**平滑演进的拓扑弹性**：初�
 - **止血与根治**：
   1. 治理小文件（见故障 1），确保单流文件数维持在合理区间；
   2. 配置 `ZO_COMPACT_RETENTION_ALLOWED_HOURS=2,3,4,5`，把重型过期删数移到凌晨低峰期；
-  3. 在 OpenObserve 集群与 PostgreSQL 之间引入 **PgBouncer** 连接池，并定期检查 PostgreSQL `autovacuum` 是否跟得上 `file_list` 的高频增删（防止表膨胀 Bloat）。
+  3. 在 OpenObserve 集群与 PostgreSQL 之间引入 **PgBouncer** 连接池，并定期检查 PostgreSQL `autovacuum`（自动清理过期死元组回收空间的后台进程）是否跟得上 `file_list` 的高频增删（防止表膨胀 Bloat）。
 
 ### 故障 5：Ingester 宕机前的 WAL 丢失风险与持久性加固
 
-- **典型症状**：K8s 集群发生宿主机意外断电或 Spot 实例被强制抢占回收后，发现故障前最后 30 秒到 2 分钟的日志在控制台查不到。
+- **典型症状**：K8s 集群发生宿主机意外断电或 Spot 实例（云厂商低价但可能随时被抢占回收的竞价虚拟机）被强制回收后，发现故障前最后 30 秒到 2 分钟的日志在控制台查不到。
 - **常见根因**：
   1. Ingester 部署在了无持久卷的 `emptyDir` 临时存储上，Pod 漂移到新节点后，旧节点本地磁盘里尚未上传 S3 的 WAL 和本地 Parquet 永久丢失；
   2. `ZO_WAL_FSYNC_DISABLED=true`（默认）在操作系统直接物理断电瞬间，内核 Page Cache 里最近几百毫秒的 WAL 尚未落盘。
 - **止血与根治**：
   1. 生产 Ingester 严禁使用 Spot 实例与 `emptyDir`，必须使用 **StatefulSet + 独立云盘 PVC**（注意 Ingester 之间不复制 WAL；缩容时必须严格按“摘流 → 优雅停机刷盘并等 S3 上传完毕 → 再删 PVC”操作，防止丢失未上传数据）；
   2. 金融审计等高持久性场景，设置 `ZO_WAL_FSYNC_DISABLED=false` + `ZO_WAL_DEDICATED_RUNTIME_ENABLED=true`；
-  3. 优雅停机配合 K8s `terminationGracePeriodSeconds`（建议 ≥ 120 秒），给 `ingester::flush_all()` 留足刷盘时间；同时在上游采集器（Vector / Fluent Bit）开启本地磁盘重试队列（Disk Buffer）作为应对整块云盘或单 AZ 故障的最后一道防线。
+  3. 优雅停机配合 K8s `terminationGracePeriodSeconds`（建议 ≥ 120 秒），给 `ingester::flush_all()` 留足刷盘时间；同时在上游采集器（Vector / Fluent Bit）开启本地磁盘重试队列（Disk Buffer）作为应对整块云盘或单 AZ（可用区）故障的最后一道防线。
 
 ---
 
@@ -219,10 +221,10 @@ OpenObserve 最大的工程红利之一是**平滑演进的拓扑弹性**：初�
 
 没有绝对的第一，只有与业务约束最匹配的解：
 - **选 OpenObserve**：希望用**一套轻量级系统同时吃掉 Logs + Metrics + Traces + RUM**，成本极度敏感（拥抱 S3 + Parquet），团队规模小不愿维护三四套集群，同时需要强结构化 SQL 聚合 + 原生 PromQL + 开箱即用的 VRL 流水线与告警 UI。
-- **选 Elasticsearch / OpenSearch**：核心诉求不是流水日志归档，而是**面向 C 端业务的亚毫秒级高并发全文相关性检索**（如电商搜索、站内搜索、复杂中文分词 BM25 打分），预算充足且有专职运维团队。
+- **选 Elasticsearch / OpenSearch（Elasticsearch 开源分支）**：核心诉求不是流水日志归档，而是**面向 C 端业务的亚毫秒级高并发全文相关性检索**（如电商搜索、站内搜索、复杂中文分词 BM25 文本相关性打分），预算充足且有专职运维团队。
 - **选 Grafana Loki**：团队已经深度绑定 Grafana + Mimir + Tempo 全家桶，日志几乎只按 `app`/`namespace` 标签过滤后 `grep` 翻看，几乎不做复杂多字段 SQL 聚合。
-- **选 ClickHouse**：需要**极端高并发、亚秒级复杂宽表 OLAP 实时分析**（如实时广告归因、秒级千万行大屏 BI），且团队具备自建采集网关、Schema 治理、PromQL 适配和专职 DBA 运维集群的能力。
-- **选 VictoriaLogs**：追求**极致纯日志写入与全文检索性价比**（基于本地/挂载磁盘，无原生对象存储层，支持单机与集群模式，LogsQL 语法简洁、内存占用极低），但不需要统一的 Traces/RUM 平台和标准 SQL 生态。
+- **选 ClickHouse**：需要**极端高并发、亚秒级复杂宽表 OLAP 实时分析**（如实时广告归因、秒级千万行大屏 BI 商业智能报表），且团队具备自建采集网关、Schema 治理、PromQL 适配和专职 DBA 运维集群的能力。
+- **选 VictoriaLogs**：追求**极致纯日志写入与全文检索性价比**（基于本地/挂载磁盘，无原生对象存储层，支持单机与集群模式，LogsQL 专用查询语法简洁、内存占用极低），但不需要统一的 Traces/RUM 平台和标准 SQL 生态。
 
 ### Q2：OpenObserve 的 Schema-on-Write 与 Schema-on-Read 是如何平衡演进的？
 
@@ -247,7 +249,7 @@ OpenObserve 走的是**“写入期自动推导 + 读时期宽容合并（Auto-E
 
 ### Q5：为什么 OpenObserve 放弃自己写查询引擎，选择深度嵌入 Apache DataFusion？
 
-自研一套支持完整 SQL-92、窗口函数、子查询、向量化 SIMD、外部溢写排序（Spill-to-Disk）和复杂 CBO/RBO 优化器的引擎至少需要 50 人年，且极易在边缘 SQL 语义上 Bug 频出。嵌入 DataFusion 让 OpenObserve 站在整个 Apache Arrow 开源社区的肩膀上，免费享受每年数百位顶级数据库内核工程师的向量化优化红利，同时把自己的核心研发火力 100% 集中在**可观测性差异化武器**上（32B 转置 SBBF、Tantivy Puffin、`SimpleSelectPruner`、原生 PromQL 引擎和 Metrics 列式快路径）。
+自研一套支持完整 SQL-92（经典标准 SQL 规范）、窗口函数、子查询、向量化 SIMD、外部溢写排序（Spill-to-Disk）和复杂 CBO/RBO（基于代价/基于规则）优化器的引擎至少需要 50 人年，且极易在边缘 SQL 语义上 Bug 频出。嵌入 DataFusion 让 OpenObserve 站在整个 Apache Arrow 开源社区的肩膀上，免费享受每年数百位顶级数据库内核工程师的向量化优化红利，同时把自己的核心研发火力 100% 集中在**可观测性差异化武器**上（32B 转置 SBBF、Tantivy Puffin、`SimpleSelectPruner`、原生 PromQL 引擎和 Metrics 列式快路径）。
 
 ### Q6：热数据在 Ingester 内存、冷数据在 S3，状态切换瞬间怎么保证既不漏查也不重查？
 
@@ -262,7 +264,7 @@ OpenObserve 用四招联防把 S3 压力压到极低：
 1. **一致性哈希 + 本地 NVMe `time_lru` 缓存**：80%–95% 的日常热查询根本不碰 S3；
 2. **四级剪枝漏斗**：先用 PostgreSQL `file_list` 砍掉 99% 文件，再用 1 次 8 KB Range GET 的转置 `.bf` 筛掉 256 个文件，再用 `SimpleSelectPruner` 提前终止跳过 99% 历史文件；
 3. **列裁剪 + 页脚 Range GET**：哪怕真要回源 S3，也只拉取 SQL 用到的那 2–3 列字节区间；
-4. **S3 前缀配额与退避重试**：S3 自动按前缀分区提供约 3,500 PUT/s 与 5,500 GET/s 吞吐；不同 Stream 的写入自然分散在不同流前缀下（单个极热流在当前小时内仍会集中落在同一小时前缀，此时依赖客户端指数退避重试平稳消化偶发 `503 SlowDown`）。
+4. **S3 前缀配额与退避重试**：S3 自动按前缀分区提供约 3,500 PUT/s 与 5,500 GET/s 吞吐；不同 Stream 的写入自然分散在不同流前缀下（单个极热流在当前小时内仍会集中落在同一小时前缀，此时依赖客户端指数退避重试平稳消化偶发 `503 SlowDown` 限流响应）。
 
 ### Q8：Compactor 后台合并会不会产生严重的写放大，把 S3 PUT 费用和 CPU 烧光？
 
@@ -275,14 +277,14 @@ OpenObserve 用四招联防把 S3 压力压到极低：
 ### Q9：什么时候绝对不应该选 OpenObserve？
 
 架构师最重要的品质不是吹捧一项技术，而是**敢于划清不适用边界**：
-1. 你需要每秒上万 QPS、P99 < 20 ms 的面向 C 端用户的复杂全文搜索与相关性打分（选 Elasticsearch / OpenSearch / Meilisearch）；
-2. 你需要频繁对历史记录执行单行随机 `UPDATE` 或 `DELETE`（选 PostgreSQL / MySQL / TiDB）；
+1. 你需要每秒上万 QPS、P99 < 20 ms 的面向 C 端用户的复杂全文搜索与相关性打分（选 Elasticsearch / OpenSearch / 轻量级全文引擎 Meilisearch）；
+2. 你需要频繁对历史记录执行单行随机 `UPDATE` 或 `DELETE`（选 PostgreSQL / MySQL / 分布式事务数据库 TiDB）；
 3. 你的监控大盘包含数百个每 5 秒全体刷新、且强要求 10 ms 内返回的高频核心指标（核心热监控保留 Prometheus / VictoriaMetrics，把长期归档与日志/链路交给 OpenObserve）。
 
 ### Q10：现有公司跑着庞大的 ELK + Prometheus，如何低风险平滑迁移到 OpenObserve？
 
 切忌“一刀切直接停掉旧集群”，推荐经典的**三步双写灰度迁移法**：
-1. **第一步（零侵入双写 + 成本验证）**：在现有 Fluent Bit / Vector / OTel Collector / Prometheus 中增加一条并行的输出路由（Prometheus 直接加一行 `remote_write` URL，日志采集器加一条 OpenObserve HTTP/OTLP 输出），旧 ELK 照常运行，先把 100% 流量双写进 OpenObserve 跑 14 天，实测真实压缩比、S3 账单和查询延迟；
+1. **第一步（零侵入双写 + 成本验证）**：在现有 Fluent Bit / Vector / OTel（OpenTelemetry）Collector / Prometheus 中增加一条并行的输出路由（Prometheus 直接加一行 `remote_write` URL，日志采集器加一条 OpenObserve HTTP/OTLP 输出），旧 ELK 照常运行，先把 100% 流量双写进 OpenObserve 跑 14 天，实测真实压缩比、S3 账单和查询延迟；
 2. **第二步（仪表盘与告警切换）**：将现有 Grafana 的 Prometheus 数据源新增指向 OpenObserve 的 `/api/{org}/prometheus` 端点（配置基础认证/Token 后，绝大多数标准 PromQL 规则可直接复用，少数冷门语法建议回归验证），逐步把非核心业务排障和长周期（30 天至 180 天）历史日志查询切到 OpenObserve，同时将旧 Elasticsearch 的保留期从 30 天砍到 3 天，大幅削减 ELK 磁盘与节点账单；
 3. **第三步（彻底下线旧烟囱）**：待团队习惯 SQL + `match_all` 排障、VRL 脱敏与统一告警稳定运行 1–2 个月后，优雅下线旧 ELK 集群与独立链路组件，完成三合一收官。
 

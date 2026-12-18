@@ -20,9 +20,9 @@
 
 ## OpenObserve 原理与架构设计：独立成书的工程深度指南
 
-这是一本写给**后端工程师、架构师与 SRE** 的独立完整技术读物。你**不需要提前懂 Rust、Apache DataFusion、Parquet、PromQL 或 Elasticsearch 底层源码，也不必对照阅读源码**，仅通读本书即可从零建立起对现代云原生统一可观测性系统（OpenObserve）的全面、扎实、可落地的架构与内核认知。
+这是一本写给**后端工程师、架构师与 SRE（站点可靠性工程师）**的独立完整技术读物。你**不需要提前懂 Rust（无垃圾回收的高性能系统编程语言）、Apache DataFusion（Rust 开源向量化 SQL 查询引擎）、Parquet（列式存储文件格式）、PromQL（Prometheus 指标查询语言）或 Elasticsearch（主流分布式全文搜索引擎）底层源码，也不必对照阅读源码**，仅通读本书即可从零建立起对现代云原生统一可观测性系统（Observability，用于透视系统运行状态的监控体系）的全面、扎实、可落地的架构与内核认知。
 
-OpenObserve 的核心破局只有一句话：**用一套以对象存储 S3 为底层真相、Apache Parquet / Vortex 为物理列存格式、Apache DataFusion + 原生 PromQL 为查询大脑、Rust 为零 GC 运行时的统一系统，替代沉重的 ELK 集群与 Logs/Metrics/Traces/RUM 多套烟囱，将存储成本最高压低约 140 倍（计入计算节点后综合基础设施成本降低一个数量级以上）。**
+OpenObserve 的核心破局只有一句话：**用一套以对象存储 S3（Amazon S3 及兼容云对象存储）为底层真相、Apache Parquet / Vortex（新一代面向零拷贝解码的列存格式）为物理列存格式、Apache DataFusion + 原生 PromQL 为查询大脑、Rust 为零 GC（Garbage Collection，垃圾回收）运行时的统一系统，替代沉重的 ELK（Elasticsearch + Logstash + Kibana）集群与 Logs（日志）/ Metrics（指标）/ Traces（链路追踪）/ RUM（真实用户监控）多套烟囱，将存储成本最高压低约 140 倍（计入计算节点后综合基础设施成本降低一个数量级以上）。**
 
 > **核验基线**：本书所有配置默认值、表结构与内部机制均对照 **OpenObserve `v0.93.0`** 源码逐一核验。
 
@@ -61,7 +61,12 @@ OpenObserve 的核心破局只有一句话：**用一套以对象存储 S3 为�
                                     +------------------------------+
 ```
 
-> 图中核心机制导读：**三道熔断器**（RSS/MemTable/磁盘红线保护）与**DB 健康检查防孤儿**（上传 S3 前探测元数据库）详见第 2 篇；**32B 转置 `.bf` 布隆过滤器**详见第 3 篇；**`time_lru` 缓存与两阶段删数**详见第 5 篇。
+> **图注（首次出现术语速览）**：
+> - **接入协议**：`JSON`（通用文本键值数据格式）、`OTLP`（OpenTelemetry Protocol，云原生可观测性统一上报协议）、`PromRW`（Prometheus Remote Write，指标远程写入协议）。
+> - **网关与传输**：`Axum HTTP` / `Tonic gRPC`（Rust 生态主流异步 Web 与 RPC 框架）；`Arrow Flight`（基于 Apache Arrow 内存列式格式的高速 gRPC 批量数据流传输协议）。
+> - **写入与存储**：`VRL`（Vector Remap Language，高性能日志清洗转换脚本语言）；`WAL`（Write-Ahead Log，预写日志，保障宕机不丢数）；`Arrow MemTable`（基于 Arrow 列式格式的写前内存缓冲表）；`NVMe`（高速固态硬盘协议）；`Range GET`（向对象存储按字节区间局部读取数据，免下载整个文件）；`S3 / GCS / Azure Blob / MinIO`（主流公有云与自建兼容 S3 对象存储）。
+> - **索引与后台**：`.bf` 布隆过滤器（Bloom Filter，极小空间内快速排除不含目标值文件的概率数据结构）；`Tantivy`（Rust 编写的全文倒排搜索引擎）与 `.puffin`（单文件索引容器格式）；`Compactor`（后台小文件合并与索引构建组件）；`PostgreSQL`（开源关系型数据库，此处存储 `file_list` 文件元数据目录）；`NATS`（轻量级云原生消息队列与集群协调总线）。
+> - **核心机制导读**：**三道熔断器**（基于 `RSS` 进程物理内存占用、MemTable 与磁盘红线的写入保护）与**DB 健康检查防孤儿**（上传 S3 前探测元数据库）详见第 2 篇；**32B 转置 `.bf` 布隆过滤器**详见第 3 篇；**`time_lru`（时间感知的最近最少使用）缓存与两阶段删数**详见第 5 篇。
 
 ---
 
@@ -71,20 +76,20 @@ OpenObserve 的核心破局只有一句话：**用一套以对象存储 S3 为�
 
 | 章节 | 标题 | 核心解决的问题 | 建议阅读时间 |
 | :--- | :--- | :--- | :--- |
-| 第 0 篇 | [为什么需要 OpenObserve：Elasticsearch 的 140 倍存储税与可观测性三合一浪潮](./00-why-openobserve.md) | 精确算清 140 倍存储成本账；6 个 Tokio Runtime 物理隔离与单二进制多角色编排 | 15 分钟 |
+| 第 0 篇 | [为什么需要 OpenObserve：Elasticsearch 的 140 倍存储税与可观测性三合一浪潮](./00-why-openobserve.md) | 精确算清 140 倍存储成本账；6 个 Tokio Runtime（Rust 异步运行时线程池）物理隔离与单二进制多角色编排 | 15 分钟 |
 | 第 1 篇 | [存算分离 + S3 + Parquet/Vortex：为什么抛弃本地磁盘与倒排索引反而更省钱](./01-stateless-s3-and-parquet-storage.md) | Parquet 物理结构与 15× 压缩原理；Vortex 新一代列存；`file_list` 元数据目录与动态分区 | 18 分钟 |
-| 第 2 篇 | [高吞吐写入管线：WAL、内存批缓冲、流式 Parquet 落盘与数据不丢保障](./02-high-throughput-ingestion-and-wal.md) | 三道防雪崩熔断器；`ProcessedBatch` 与分桶 Writer；Snappy+CRC32 WAL；热冷交界零重零漏 | 18 分钟 |
-| 第 3 篇 | [用 DataFusion 查海量日志与指标：四级剪枝、32 字节转置布隆过滤器与 Arrow Flight](./03-datafusion-query-and-pruning.md) | 7 阶段 SQL 生命周期；1 次 8 KB Range GET 筛 256 个文件的转置 SBBF；Tantivy Puffin 与 Top-N 提前终止 | 18 分钟 |
-| 第 4 篇 | [Logs / Metrics / Traces / RUM 四维统一：SQL、原生 PromQL 与全栈关联](./04-unified-logs-metrics-traces.md) | Metrics 零 JSON 列式快路径与原生 PromQL 引擎；Traces GenAI 富化；RUM 全栈跨信号 SQL 关联 | 18 分钟 |
+| 第 2 篇 | [高吞吐写入管线：WAL、内存批缓冲、流式 Parquet 落盘与数据不丢保障](./02-high-throughput-ingestion-and-wal.md) | 三道防雪崩熔断器；`ProcessedBatch` 与分桶 Writer；Snappy（高速压缩）+CRC32（校验码）WAL；热冷交界零重零漏 | 18 分钟 |
+| 第 3 篇 | [用 DataFusion 查海量日志与指标：四级剪枝、32 字节转置布隆过滤器与 Arrow Flight](./03-datafusion-query-and-pruning.md) | 7 阶段 SQL 生命周期；1 次 8 KB Range GET 筛 256 个文件的转置 SBBF（分块布隆过滤器）；Tantivy Puffin 与 Top-N（取前 N 条）提前终止 | 18 分钟 |
+| 第 4 篇 | [Logs / Metrics / Traces / RUM 四维统一：SQL、原生 PromQL 与全栈关联](./04-unified-logs-metrics-traces.md) | Metrics 零 JSON 列式快路径与原生 PromQL 引擎；Traces GenAI（生成式 AI / 大模型）富化；RUM 全栈跨信号 SQL 关联 | 18 分钟 |
 | 第 5 篇 | [后台 Compactor、多级缓存、VRL 流水线与统一告警引擎](./05-compaction-caching-and-tradeoffs.md) | 开放小时留尾防写放大；两阶段安全延迟删数；`time_lru` 与一致性哈希缓存；VRL 安全沙箱与双模告警 | 16 分钟 |
-| 第 6 篇 | [生产部署拓扑、参数调优矩阵、故障排查与十大深度架构问答](./06-production-tuning-pitfalls-and-faq.md) | 单机/HA/SuperCluster 拓扑与三档 TCO 账本；源码核验 `ZO_*` 参数矩阵；5 大故障手册与 10 道面试级 FAQ | 20 分钟 |
+| 第 6 篇 | [生产部署拓扑、参数调优矩阵、故障排查与十大深度架构问答](./06-production-tuning-pitfalls-and-faq.md) | 单机/HA（高可用）/SuperCluster（多集群联邦）拓扑与三档 TCO（总体拥有成本）账本；源码核验 `ZO_*` 参数矩阵；5 大故障手册与 10 道面试级 FAQ | 20 分钟 |
 | 附录 | [OpenObserve 与云原生可观测性全书术语词典](./glossary.md) | 30 个高频中英文核心术语的零门槛大白话解释、工程示例与章节速查索引 | 随时查阅 |
 
 ---
 
 ## 与源码导读的配合方式
 
-本书已全面升级为**可独立通读的完整技术书**：你在书里就能直接看到精确的字节布局、算法公式、状态机流转、源码核验过的 `ZO_*` 配置默认值和生产排雷手册，无需翻查代码即可掌握 OpenObserve 的绝大部分架构精髓。如果你希望进一步落实到具体 Rust crate 与行号级代码实现，可继续配合阅读进阶系列：[OpenObserve 源码深度导读](../study-guide/README.md)。
+本书已全面升级为**可独立通读的完整技术书**：你在书里就能直接看到精确的字节布局、算法公式、状态机流转、源码核验过的 `ZO_*` 配置默认值和生产排雷手册，无需翻查代码即可掌握 OpenObserve 的绝大部分架构精髓。如果你希望进一步落实到具体 Rust crate（代码包）与行号级代码实现，可继续配合阅读进阶系列：[OpenObserve 源码深度导读](../study-guide/README.md)。
 
 
 ---
@@ -108,9 +113,9 @@ OpenObserve 的核心破局只有一句话：**用一套以对象存储 S3 为�
 在深入架构之前，先用最直白的语言统一可观测性领域的四个核心概念。传统意义上人们常说“可观测性三大支柱”，而在现代云原生与前端体验监控时代，它已经演进为四大信号：
 
 1. **Logs（日志）**：离散的文本或 JSON 事件记录。例如用户下单失败时，后端打印的一行包含 `user_id`、`order_id`、`trace_id` 和错误堆栈的上下文记录。日志的核心特征是**数据量极其庞大（通常占总可观测性数据量的 70% 至 90%）、字段高度半结构化、写入极其频繁，但 99% 的日志写进去之后永远不会被人类看一眼**。
-2. **Metrics（指标）**：按固定时间间隔（如每 15 秒）采集的数值时间序列，例如某台机器的 CPU 利用率、API 每秒请求数（QPS）和 P99 响应延迟。指标的核心特征是**单条记录极小、结构高度规律、适合绘制长周期趋势图和触发阈值告警**。
+2. **Metrics（指标）**：按固定时间间隔（如每 15 秒）采集的数值时间序列，例如某台机器的 CPU 利用率、API 每秒请求数（QPS）和 P99 响应延迟（第 99 百分位耗时，即 99% 请求的响应时间上限）。指标的核心特征是**单条记录极小、结构高度规律、适合绘制长周期趋势图和触发阈值告警**。
 3. **Traces（分布式链路追踪）**：记录一次外部请求穿越 API 网关、订单服务、库存服务、缓存与数据库的完整生命周期。请求每经过一个节点或一次远程调用，就会产生一条称为 **Span** 的记录，带有全局唯一的 `trace_id`、自身的 `span_id`、上游调用者的 `parent_span_id` 以及起止时间。把同一 `trace_id` 的所有 Span 按父子关系拼接起来，就是排障界面里的调用瀑布流。
-4. **RUM（Real User Monitoring，真实用户监控）与 Profiles（持续性能剖析）**：RUM 直接从浏览器或移动端采集页面加载速度（Web Vitals）、前端 JS 报错、用户会话回放（Session Replay）和业务转化漏斗；Profiles 则持续采集后端进程的 CPU 与内存火焰图，将故障定位从“哪台机器慢”下钻到“哪一行代码慢”。
+4. **RUM（Real User Monitoring，真实用户监控）与 Profiles（持续性能剖析）**：RUM 直接从浏览器或移动端采集页面加载速度（Web Vitals，网页核心体验指标）、前端 JS（JavaScript）报错、用户会话回放（Session Replay）和业务转化漏斗；Profiles 则持续采集后端进程的 CPU 与内存火焰图，将故障定位从“哪台机器慢”下钻到“哪一行代码慢”。
 
 在传统后端工程师的直觉里，这几类数据长得截然不同：日志像海量文章，需要全文关键词检索；指标像股票 K 线，需要做滑动时间窗口聚合；链路像树状图，需要按 `trace_id` 拼装拓扑。因此过去十几年，业界自然演化出了“**一种信号配一套专用数据库**”的分治路线。
 
@@ -125,13 +130,13 @@ OpenObserve 的核心破局只有一句话：**用一套以对象存储 S3 为�
 Elasticsearch 诞生于 2010 年，它的底层引擎 Apache Lucene 原本是为**全文搜索引擎**（例如电商商品搜索、维基百科检索）设计的。当你把它拿来承接每天 1 TB 的流水日志时，会发生四重成本乘法放大：
 
 - **第一重放大：倒排索引与存储膨胀（约 1.5× 至 2.0×）**
-  Elasticsearch 在默认动态映射（Dynamic Mapping）下，会对 JSON 中的字符串字段同时构建分词倒排索引（`text`）和精确匹配倒排索引（`keyword`，默认 256 字符以内），对数值与日期字段构建 BKD 树索引，同时还会完整保存一份原始 JSON（`_source`）以便还原原文，外加一套用于排序和聚合的列式结构（DocValues）。结果是：1 TB 原始 JSON 写入传统配置的 Elasticsearch 后，不仅没有被压小，反而常常膨胀到 **1.5 TB 甚至 2 TB**。
+  Elasticsearch 在默认动态映射（Dynamic Mapping）下，会对 JSON 中的字符串字段同时构建分词倒排索引（`text`）和精确匹配倒排索引（`keyword`，默认 256 字符以内），对数值与日期字段构建 **BKD 树**（Block KD-Tree，面向数值与日期范围检索的多维空间索引树）索引，同时还会完整保存一份原始 JSON（`_source`）以便还原原文，外加一套用于排序和聚合的列式结构（DocValues）。结果是：1 TB 原始 JSON 写入传统配置的 Elasticsearch 后，不仅没有被压小，反而常常膨胀到 **1.5 TB 甚至 2 TB**。
 - **第二重放大：应用层多副本（× 2）**
-  因为 Elasticsearch 将数据存在计算节点挂载的本地块存储（如 AWS EBS gp3 SSD）上，一旦某台宿主机硬件损坏，本地盘上的分片就会不可用。为了高可用，生产集群必须开启至少 1 份副本（Primary + 1 Replica = 2 份完整数据）。于是 30 天 30 TB 原始日志，经过膨胀和双副本，在本地 SSD 上实际需要 **30 × 1.5 × 2 = 90 TB**，再加上必须预留 20% 至 25% 的磁盘水位安全余量（防止触发 **85% low watermark 停止分片分配**、**95% flood-stage 触发 `read_only_allow_delete` 索引只读**），实际必须采购约 **115 TB 高性能 SSD**。
+  因为 Elasticsearch 将数据存在计算节点挂载的本地块存储（如 AWS EBS gp3 SSD，云上通用型固态块硬盘）上，一旦某台宿主机硬件损坏，本地盘上的分片就会不可用。为了高可用，生产集群必须开启至少 1 份副本（Primary 主分片 + 1 Replica 副本分片 = 2 份完整数据）。于是 30 天 30 TB 原始日志，经过膨胀和双副本，在本地 SSD 上实际需要 **30 × 1.5 × 2 = 90 TB**，再加上必须预留 20% 至 25% 的磁盘水位安全余量（防止触发 **85% low watermark 停止分片分配**、**95% flood-stage 触发 `read_only_allow_delete` 索引只读**），实际必须采购约 **115 TB 高性能 SSD**。
 - **第三重放大：存储介质单价差（约 3.5×）**
-  以 AWS us-east-1 公开定价为例：通用型 SSD 块存储 EBS gp3 的月单价约为 **0.08 美元/GB**（115 TB 每月仅磁盘就高达约 **9,200 美元**），而对象存储 S3 Standard 的月单价仅为 **0.023 美元/GB**，且云厂商底层已经自动提供跨可用区 11 个 9 的持久性，应用层无需再存双副本。
-- **第四重放大：JVM 堆内存与文件系统缓存税**
-  Lucene 倒排索引极度依赖操作系统页面缓存（Page Cache）才能维持毫秒级查询，加上 JVM 堆内存通常**建议不超过约 31–32 GB**（以保留压缩指针 Compressed OOPs 优化），行业经典的经验法则是“内存与热盘存储比约为 1 : 30 到 1 : 50”。要扛住 90 TB 热数据与高并发写入分词，往往需要部署十几台乃至二十多台 `r6i.2xlarge`（8 vCPU / 64 GB RAM）或更大规格的数据节点，仅计算与内存节点的月账单就动辄 **8,000 至 15,000 美元**。
+  以 AWS us-east-1（美东弗吉尼亚区域）公开定价为例：通用型 SSD 块存储 EBS gp3 的月单价约为 **0.08 美元/GB**（115 TB 每月仅磁盘就高达约 **9,200 美元**），而对象存储 S3 Standard 的月单价仅为 **0.023 美元/GB**，且云厂商底层已经自动提供跨可用区 11 个 9（99.999999999%）的年持久性，应用层无需再存双副本。
+- **第四重放大：JVM（Java 虚拟机）堆内存与文件系统缓存税**
+  Lucene 倒排索引极度依赖操作系统页面缓存（Page Cache）才能维持毫秒级查询，加上 JVM 堆内存通常**建议不超过约 31–32 GB**（以保留**压缩指针 Compressed OOPs** 优化——用 32 位偏移量代替 64 位指针，超过该阈值指针翻倍反会吃掉大量内存），行业经典的经验法则是“内存与热盘存储比约为 1 : 30 到 1 : 50”。要扛住 90 TB 热数据与高并发写入分词，往往需要部署十几台乃至二十多台 `r6i.2xlarge`（8 vCPU 虚拟核 / 64 GB RAM 物理内存）或更大规格的数据节点，仅计算与内存节点的月账单就动辄 **8,000 至 15,000 美元**。
 
 把这几笔钱加总：在 Elasticsearch 上保留 30 天每天 1 TB 的日志，每月的综合云资源账单很容易突破 **18,000 至 25,000 美元**。
 
@@ -139,17 +144,17 @@ Elasticsearch 诞生于 2010 年，它的底层引擎 Apache Lucene 原本是为
 
 现在我们把同样的 **30 TB 原始 JSON 日志** 放进 OpenObserve：
 
-- **列式编码 + Zstd 压缩（约 15× 至 20× 体积缩减）**
-  日志中的字段存在极高的局部重复性（例如 `service_name`、`level`、`host`、`region`、HTTP 方法、单调递增的时间戳）。转为 Apache Parquet 列式格式并叠加字典编码、游程编码（RLE）与 Zstd 压缩后，1 TB 原始 JSON 日志通常能被压到 **50 GB 至 70 GB**。30 天总数据量仅约 **1.5 TB 至 2.1 TB**（加上约 2% 至 5% 的布隆过滤器和按需全文索引旁路文件，总计约 **2.2 TB**）。
+- **列式编码 + Zstd（Zstandard，高压缩比高速通用压缩算法）压缩（约 15× 至 20× 体积缩减）**
+  日志中的字段存在极高的局部重复性（例如 `service_name`、`level`、`host`、`region`、HTTP 方法、单调递增的时间戳）。转为 Apache Parquet 列式格式并叠加字典编码、游程编码（RLE，将连续重复值记为“值+重复次数”）与 Zstd 压缩后，1 TB 原始 JSON 日志通常能被压到 **50 GB 至 70 GB**。30 天总数据量仅约 **1.5 TB 至 2.1 TB**（加上约 2% 至 5% 的布隆过滤器和按需全文索引旁路文件，总计约 **2.2 TB**）。
 - **对象存储单副本托管与 API 成本核算**
-  2.2 TB 存入 AWS S3 Standard，每月容量费仅为：**2,200 GB × 0.023 美元 ≈ 50.6 美元**。再把 S3 API 请求费也算清楚（AWS us-east-1 定价：PUT 0.005 美元/千次，GET 0.0004 美元/千次；计算节点与 S3 同 Region 部署时内网出站费为 0）：假设每天 1 TB 经压缩产生约 70 GB、以平均 10 MB 刷盘约 7,000 次 PUT，加上 Compactor 二次合并约 1,000 次 PUT，一个月约 24 万次 PUT 仅约 **1.2 美元**；日常查询与缓存回源每月约 500 万次 GET 仅约 **2 美元**。对比 Elasticsearch 仅 EBS 磁盘就要花掉的 9,200 美元，**纯存储介质月费差距约 180 倍**。
+  2.2 TB 存入 AWS S3 Standard，每月容量费仅为：**2,200 GB × 0.023 美元 ≈ 50.6 美元**。再把 S3 API 请求费也算清楚（AWS us-east-1 定价：PUT 写入 0.005 美元/千次，GET 读取 0.0004 美元/千次；计算节点与 S3 同 Region 同地域部署时内网出站费为 0）：假设每天 1 TB 经压缩产生约 70 GB、以平均 10 MB 刷盘约 7,000 次 PUT，加上 Compactor 二次合并约 1,000 次 PUT，一个月约 24 万次 PUT 仅约 **1.2 美元**；日常查询与缓存回源每月约 500 万次 GET 仅约 **2 美元**。对比 Elasticsearch 仅 EBS 磁盘就要花掉的 9,200 美元，**纯存储介质月费差距约 180 倍**。
 - **无状态 Rust 计算节点**
-  Rust 没有 JVM 垃圾回收（GC）开销，写入侧无需为全字段构建重型倒排索引，查询侧按需从 S3 拉取目标列并用 SIMD 向量化计算。同等流量下，3 到 5 台轻量级节点（如 4 vCPU / 8 GB 至 16 GB RAM）加一台小型托管 PostgreSQL 即可从容扛住全天写入与日常排障查询，计算与元数据月费约 **600 至 1,100 美元**。
+  Rust 没有 JVM 垃圾回收（GC）开销，写入侧无需为全字段构建重型倒排索引，查询侧按需从 S3 拉取目标列并用 **SIMD**（Single Instruction, Multiple Data，单指令多数据向量化指令，一条 CPU 指令同时并行计算多条数据）加速执行。同等流量下，3 到 5 台轻量级节点（如 4 vCPU / 8 GB 至 16 GB RAM）加一台小型托管 PostgreSQL 即可从容扛住全天写入与日常排障查询，计算与元数据月费约 **600 至 1,100 美元**。
 
 在本例中，**纯存储介质成本差距约 180 倍，计入全部计算节点后的综合云账单差距约 20 至 35 倍**。这就彻底揭开了“最高约 140 倍存储成本降幅”的数学真相：**它不是靠某种违背信息论的魔法压缩，而是五个物理乘数串联的结果——`1.5（ES 膨胀） × 2（双副本） × 1.25（水位余量） × 15（列存压缩） × 3.5（EBS/S3 单价差） ≈ 197 倍`，在不同日志重复度下通常落在 100 至 200 倍区间，140 倍正是其中的典型中位值。**
 
 > **公允补充：现代 Elasticsearch 8.x 的演进**
-> 资深读者可能会追问：如今 Elasticsearch 8.x 已推出 **ILM 热温冷分层**、基于 S3 的 **Searchable Snapshots（Frozen Tier）**，以及 8.17 GA 的 **LogsDB 索引模式**（通过合成 `_source` 和索引排序把存储体积压小约 2–3 倍）。如果采用“7 天热盘 + 23 天 Frozen-on-S3 + LogsDB”的精细架构，ES 的纯存储成本可从 9,200 美元降至约 1,500–2,000 美元；但即便如此，它依然需要维护复杂的 ILM 分层策略、商业许可证（Frozen Tier 属于企业级收费特性）以及庞大的热节点 JVM 内存集群，且仍然无法在一个底座里统一 Metrics 与 Traces。OpenObserve 的优势在于**默认开箱即用就是最省钱的 S3 列存形态，且零 JVM 内存税、零三套系统拼装**。
+> 资深读者可能会追问：如今 Elasticsearch 8.x 已推出 **ILM（Index Lifecycle Management，索引生命周期管理）热温冷分层**、基于 S3 的 **Searchable Snapshots（可搜索快照，即 Frozen Tier 冻结层）**，以及 8.17 GA（General Availability，正式版）的 **LogsDB 索引模式**（通过合成 `_source` 和索引排序把存储体积压小约 2–3 倍）。如果采用“7 天热盘 + 23 天 Frozen-on-S3 + LogsDB”的精细架构，ES 的纯存储成本可从 9,200 美元降至约 1,500–2,000 美元；但即便如此，它依然需要维护复杂的 ILM 分层策略、商业许可证（Frozen Tier 属于企业级收费特性）以及庞大的热节点 JVM 内存集群，且仍然无法在一个底座里统一 Metrics 与 Traces。OpenObserve 的优势在于**默认开箱即用就是最省钱的 S3 列存形态，且零 JVM 内存税、零三套系统拼装**。
 
 你过去花着租市中心黄金商铺的钱（本地 NVMe SSD + 海量 RAM + 全量倒排索引），却在里面堆放着 99% 永远不会被打开的旧纸箱。
 
@@ -159,30 +164,30 @@ Elasticsearch 诞生于 2010 年，它的底层引擎 Apache Lucene 原本是为
 
 为了逃离 Elasticsearch 的高昂账单，过去几年里业界尝试了另外三条主流路线，但每一条都伴随着不同维度的隐性成本：
 
-### 1. Grafana 云原生三件套（Loki + Prometheus/Mimir + Tempo）
+### 1. Grafana（开源监控可视化生态）云原生三件套（Loki + Prometheus/Mimir + Tempo）
 
 Grafana 生态通过全面拥抱对象存储，确实大幅压低了存储成本，但它把痛点从“硬件账单”转移到了“**三套烟囱的运维与认知税**”：
 
-- **运维复杂度乘三**：你需要同时部署、配置、升级、扩容并监控三套完全不同的分布式系统（Loki 管日志、Mimir/Thanos 管指标、Tempo 管链路），每套系统都有各自的 Ring 哈希环、Compactor、Ingester、Querier 和留存策略。
-- **查询语言割裂**：开发与值班人员必须同时掌握 LogQL、PromQL 和 TraceQL 三种专有查询语法。
-- **结构化分析短板**：早期 Loki 只索引极少数标签（如 `app`、`namespace`），把日志正文当成黑盒文本压成 Chunk；虽然 Loki 3.x 新增了结构化元数据（Structured Metadata）与布隆过滤器以加速点查，但在复杂多字段 SQL 统计聚合（如“按 `user_tier` 分组算支付 P99 延迟”）方面，仍需解压日志文本解析字段，远不如原生列存 Parquet 引擎高效。
+- **运维复杂度乘三**：你需要同时部署、配置、升级、扩容并监控三套完全不同的分布式系统（Loki 管日志、Mimir/Thanos 管指标、Tempo 管链路），每套系统都有各自的 Ring（一致性哈希环）、Compactor、Ingester、Querier 和留存策略。
+- **查询语言割裂**：开发与值班人员必须同时掌握 LogQL（Loki 日志查询语言）、PromQL 和 TraceQL（Tempo 链路查询语言）三种专有查询语法。
+- **结构化分析短板**：早期 Loki 只索引极少数标签（如 `app`、`namespace`），把日志正文当成黑盒文本压成 Chunk（压缩日志块）；虽然 Loki 3.x 新增了结构化元数据（Structured Metadata）与布隆过滤器以加速点查，但在复杂多字段 SQL 统计聚合（如“按 `user_tier` 分组算支付 P99 延迟”）方面，仍需解压日志文本解析字段，远不如原生列存 Parquet 引擎高效。
 
-### 2. 商业全托管 SaaS（Datadog / New Relic / Dynatrace）
+### 2. 商业全托管 SaaS（软件即服务，如 Datadog / New Relic / Dynatrace）
 
-商业 SaaS 的产品体验极佳、零运维，但计费维度堪称“精细收割”：按写入 GB 数收费、按索引日志条数收费、按自定义指标基数（Custom Metrics Cardinality）收费、按 APM 主机数收费。业务一旦进入高速增长期，或者某位研发不小心把 `request_id` 放进了指标标签，月底收到的账单往往会带来数十万美元的“账单惊吓”。
+商业 SaaS 的产品体验极佳、零运维，但计费维度堪称“精细收割”：按写入 GB 数收费、按索引日志条数收费、按自定义指标基数（Custom Metrics Cardinality，即标签组合的唯一时间序列总数）收费、按 APM（Application Performance Monitoring，应用性能监控）主机数收费。业务一旦进入高速增长期，或者某位研发不小心把 `request_id` 放进了指标标签，月底收到的账单往往会带来数十万美元的“账单惊吓”。
 
-### 3. 自建 ClickHouse
+### 3. 自建 ClickHouse（高性能开源列式分析数据库）
 
-ClickHouse 拥有极强的列式压缩率和本地 NVMe 聚合吞吐，近年来也演进出了支持 S3 存算分离的 SharedMergeTree 以及面向可观测性的生态组合（如 ClickStack / HyperDX）。但它本质上依然是一套**通用 OLAP 分析型数据库**，落地完整可观测性平台时仍有较高门槛：
-- 多协议接入（PromRW、Loki、Splunk HEC）、原生 PromQL 兼容层、VRL 写入清洗和实时/定时告警状态机通常需要拼装多个外围组件；
-- 面对高度自由演进的半结构化 JSON 日志，Schema 治理和动态列调优仍需较多 DBA 经验。
+ClickHouse 拥有极强的列式压缩率和本地 NVMe 聚合吞吐，近年来也演进出了支持 S3 存算分离的 SharedMergeTree 以及面向可观测性的生态组合（如 ClickStack / HyperDX）。但它本质上依然是一套**通用 OLAP（联机分析处理，面向海量聚合查询）数据库**，落地完整可观测性平台时仍有较高门槛：
+- 多协议接入（PromRW、Loki、Splunk HEC 日志采集协议）、原生 PromQL 兼容层、VRL 写入清洗和实时/定时告警状态机通常需要拼装多个外围组件；
+- 面对高度自由演进的半结构化 JSON 日志，Schema（数据结构/表结构定义）治理和动态列调优仍需较多 DBA（数据库管理员）经验。
 
 | 对比维度 | Elasticsearch (ELK) | Grafana 三件套 | Datadog (SaaS) | ClickHouse 自建 | OpenObserve |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | 信号覆盖 | 日志为主，指标链路较重 | 需拼装三套集群 | 全栈开箱即用 | 需自行拼装上层能力 | 单系统统一 Logs/Metrics/Traces/RUM |
 | 主存储介质 | 本地 SSD / EBS | 对象存储 S3 | 厂商托管 | 本地 NVMe / 分层存储 | 对象存储 S3 为主 + 本地缓存 |
 | 存储与内存成本 | 极高（JVM + 全量倒排） | 低 | 极高（按量阶梯计费） | 中低 | 极低（Parquet/Vortex + S3） |
-| 结构化 SQL 聚合 | 较耗内存，高基数易 OOM | 弱（纯文本正则提取） | 中强 | 极强（行业天花板） | 极强（DataFusion 向量化引擎） |
+| 结构化 SQL 聚合 | 较耗内存，高基数易 OOM（内存溢出崩溃） | 弱（纯文本正则提取） | 中强 | 极强（行业天花板） | 极强（DataFusion 向量化引擎） |
 | PromQL 兼容性 | 需外挂转换层 | 原生（Mimir） | 专有语法 | 需自建转换层 | 原生 Rust PromQL 求值引擎 |
 | 运维复杂度 | 高（分片均衡、GC 调优） | 中高（三套控制面） | 极低 | 高（分片、副本、升级） | 低（单二进制或无状态弹性扩缩） |
 
@@ -206,13 +211,15 @@ OpenObserve 之所以敢用一套系统吃掉全部可观测性信号，源于�
                                                 统一底座 · 按需索引
 ```
 
+> **图注（首次出现术语速览）**：`TSDB`（Time Series Database，专用于指标的时序数据库）；`Jaeger`（开源分布式链路追踪系统）。
+
 ### 支柱一：彻底的存算分离（Stateless Compute + Shared Object Storage）
 
-所有长期权威数据最终都以不可变的 **Apache Parquet**（或新一代列存格式 **Vortex**）文件存放在对象存储（S3、GCS、Azure Blob、MinIO）中，配合轻量级元数据目录（`file_list`，集群模式使用 PostgreSQL，单机模式使用嵌入式 SQLite）记录文件的时间范围和分区信息。查询、路由、压缩等计算节点均无状态，可快速水平扩缩；唯独写入节点（`ingester`）在数据刷上 S3 前的几秒到几分钟窗口内，会借助本地 WAL 暂存未上传数据，因此生产部署需挂载持久卷（StatefulSet PVC），详见第 2 篇与第 6 篇。
+所有长期权威数据最终都以不可变的 **Apache Parquet**（或新一代列存格式 **Vortex**）文件存放在对象存储（S3、GCS、Azure Blob、MinIO）中，配合轻量级元数据目录（`file_list`，集群模式使用 PostgreSQL，单机模式使用嵌入式单文件数据库 SQLite）记录文件的时间范围和分区信息。查询、路由、压缩等计算节点均无状态，可快速水平扩缩；唯独写入节点（`ingester`）在数据刷上 S3 前的几秒到几分钟窗口内，会借助本地 WAL 暂存未上传数据，因此生产部署需挂载持久卷（Kubernetes `StatefulSet` 有状态负载 + `PVC` 持久化存储卷声明），详见第 2 篇与第 6 篇。
 
 ### 支柱二：按需付费的旁路索引，取代强制全量倒排
 
-OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大多数按时间、服务名、状态码、用户 ID 过滤的场景，它依靠 **四级剪枝漏斗**：元数据目录时间/分区裁剪 → 自研 32 字节转置 **Split-Block Bloom Filter（SBBF，`.bf` 文件）** 毫秒级跳过无关文件 → 按需开启的 **Tantivy 倒排索引**（封装在 Iceberg Puffin 单文件容器中）精准定位行号 → Parquet 页脚 Min/Max 统计与列投影下推（四级漏斗详解见第 3 篇）。
+OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大多数按时间、服务名、状态码、用户 ID 过滤的场景，它依靠 **四级剪枝漏斗**：元数据目录时间/分区裁剪 → 自研 32 字节转置 **Split-Block Bloom Filter（SBBF，`.bf` 文件）** 毫秒级跳过无关文件 → 按需开启的 **Tantivy 倒排索引**（封装在 Iceberg Puffin 单文件容器中）精准定位行号 → Parquet 页脚 Min/Max（最大最小值）统计与列投影下推（只读 SQL 涉及的列，四级漏斗详解见第 3 篇）。
 
 ### 支柱三：万物皆 Stream，统一引擎底座
 
@@ -244,18 +251,18 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
 
 在 Rust 异步编程中，初学者常习惯用一个全局线程池跑完所有逻辑。但在 OpenObserve 这样同时混合了高并发网络 I/O、CPU 密集型列式计算、高频堆内存分配和磁盘刷写的系统里，**单一线程池必然引发线程饥饿（Starvation）**——例如几个重型 SQL 聚合把工作线程全部占满，连集群心跳探针和 HTTP 健康检查都会超时掉线，进而引发集群误判节点宕机。
 
-因此，OpenObserve 在进程内部显式隔离了 **6 个独立的 Tokio Runtime**，并且把所有工作线程的栈大小统一从 Rust / Tokio 默认的 **2 MiB** 放大到 **16 MiB**（防止深度嵌套的 SQL 语法树、DataFusion 物理计划递归和 VRL 编译器导致栈溢出）：
+因此，OpenObserve 在进程内部显式隔离了 **6 个独立的 Tokio Runtime**，并且把所有工作线程的栈大小统一从 Rust / Tokio 默认的 **2 MiB（1024 进制兆字节）** 放大到 **16 MiB**（防止深度嵌套的 SQL 语法树、DataFusion 物理计划递归和 VRL 编译器导致栈溢出）：
 
 | Runtime 名称 | 承载职责 | 物理隔离带来的核心收益 |
 | :--- | :--- | :--- |
-| `main_runtime` | HTTP 网关（Axum）、SQL 解析与 AST 重写 | 保障 API 入口低延迟与存活探针永远及时响应 |
+| `main_runtime` | HTTP 网关（Axum）、SQL 解析与 AST（抽象语法树）重写 | 保障 API 入口低延迟与存活探针永远及时响应 |
 | `job_runtime` | 集群心跳、后台刷盘、Compactor、定时告警调度 | 后台重型周期任务不阻塞对外服务 |
-| `grpc_runtime` | 集群内部 gRPC、Arrow Flight 流式传输、OTLP gRPC | 避免集群内部 RPC 与外部 HTTP 流量互相抢占 |
+| `grpc_runtime` | 集群内部 gRPC、Arrow Flight 流式传输、OTLP gRPC | 避免集群内部 RPC（远程过程调用）与外部 HTTP 流量互相抢占 |
 | `datafusion_runtime` | DataFusion 向量化物理执行（CPU 密集型） | 复杂聚合打满计算核时，不影响网络收发与心跳 |
 | `tantivy_build` | Tantivy 倒排索引构建（固定规模阻塞线程池） | 把临时索引分配限制在少数固定线程，大幅降低 jemalloc/mimalloc 堆碎片与 RSS 峰值 |
 | `wal-runtime` | 可选专用 WAL 写入线程池（`ZO_WAL_DEDICATED_RUNTIME_ENABLED`） | 将本地磁盘 I/O 抖动与 HTTP 请求解析彻底隔离开 |
 
-同时，生产构建通过全局内存分配器替换（`jemalloc` 或 `mimalloc`）取代 glibc 默认的 `malloc`，彻底规避多线程高并发下的内存分配锁竞争与碎片滞留，并支持在线堆内存采样火焰图。
+同时，生产构建通过全局内存分配器替换（`jemalloc` 或 `mimalloc`，业界主流的高并发低碎片内存分配器）取代 glibc（Linux 默认 C 标准库）的 `malloc`，彻底规避多线程高并发下的内存分配锁竞争与碎片滞留，并支持在线堆内存采样火焰图。
 
 #### 3. 严格逆序的启动与优雅停机编排
 
@@ -284,8 +291,10 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
   [4. 在 job_runtime 销毁前调用 cluster::leave() 优雅离群]
 ```
 
+> **图注（首次出现术语速览）**：`oneshot 通道`（Rust 异步编程中的一次性单值就绪通知通道）；`SIGTERM`（Linux 优雅终止信号，允许进程刷盘清理后退出）。
+
 注意第 3–4 步的两个关键工程细节：
-1. **平滑下线与本地持久化边界**：在 K8s 滚动升级时，应先由探针摘流再发 `SIGTERM`；`ingester::flush_all()` 会把内存中尚未落盘的 WAL 缓冲与 MemTable 刷写到本地持久卷磁盘（重启后继续异步推送至 S3），从而在优雅停机下避免内存丢失。若是遭遇宿主机断电或 `SIGKILL` 强杀，则需依赖持久卷上已落盘的 WAL 回放（详见第 2 篇与第 6 篇）。
+1. **平滑下线与本地持久化边界**：在 K8s（Kubernetes 容器编排平台）滚动升级时，应先由探针摘流再发 `SIGTERM`；`ingester::flush_all()` 会把内存中尚未落盘的 WAL 缓冲与 MemTable 刷写到本地持久卷磁盘（重启后继续异步推送至 S3），从而在优雅停机下避免内存丢失。若是遭遇宿主机断电或 `SIGKILL`（Linux 无法捕获的强制杀死信号）强杀，则需依赖持久卷上已落盘的 WAL 回放（详见第 2 篇与第 6 篇）。
 2. **逆序离群依赖**：集群离群通信（NATS 连接）寄宿在 `job_runtime` 上，因此必须先刷完本地 WAL 与元数据缓存，再在 `job_runtime` 销毁之前执行 `cluster::leave()`，避免残留僵尸节点。
 
 ---
@@ -301,7 +310,7 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
   - 希望用极小团队（甚至 1 名工程师）运维整套可观测性平台的场景。
 - **它不适合的场景**：
   - 面向 C 端用户的亚毫秒级高并发全文检索（如电商商品搜索，每秒数万 QPS 且要求 20 ms 内返回相关性打分）——这类场景本地热盘 + 全量倒排的 Elasticsearch 依然不可替代；
-  - 需要高频单行随机 `UPDATE` / `DELETE` 的在线事务（OLTP）业务——Parquet 是不可变列存格式，天生只适合追加写。
+  - 需要高频单行随机 `UPDATE` / `DELETE` 的在线事务（OLTP，Online Transaction Processing）业务——Parquet 是不可变列存格式，天生只适合追加写。
 
 ---
 
@@ -332,13 +341,13 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
 1. 行存、列存、倒排索引与对象存储的底层物理特性到底有什么区别？
 2. Apache Parquet 文件内部长什么样？为什么它能把 JSON 日志无损压小 10 至 20 倍？
 3. 新一代列存格式 **Vortex** 解决了 Parquet 的哪些历史包袱？
-4. 对象存储目录命名空间、`file_list` 元数据目录与动态分区是如何配合，彻底告别昂贵 S3 `LIST` 遍历的？
+4. 对象存储目录命名空间、`file_list` 元数据目录与动态分区是如何配合，彻底告别昂贵 S3 `LIST`（列举目录下所有对象名的接口）遍历的？
 
 ---
 
 ## 一、零门槛前置知识：存储介质与数据布局的第一性原理
 
-如果你平时主要写业务 CRUD，打交道最多的是关系型数据库（MySQL / PostgreSQL）和本地 SSD，先建立以下三个底层物理直觉，后面所有架构选择都会变得顺理成章。
+如果你平时主要写业务 CRUD（增删改查），打交道最多的是关系型数据库（MySQL / PostgreSQL）和本地 SSD，先建立以下三个底层物理直觉，后面所有架构选择都会变得顺理成章。
 
 ### 1. 行存 vs 列存：字节在磁盘上如何排布？
 
@@ -356,7 +365,7 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
   +----+------------+---------+--------+------------------+
 ```
 
-**行式存储（Row-oriented，如 MySQL InnoDB、原始 JSON 文件）** 的物理排布是一行紧挨着一行：
+**行式存储（Row-oriented，如 MySQL 默认存储引擎 InnoDB、原始 JSON 文件）** 的物理排布是一行紧挨着一行：
 
 ```text
   [1700000001, order, 200, ok] [1700000002, order, 200, ok]
@@ -389,10 +398,10 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
 
 | 物理特性 | 本地块存储（NVMe / EBS） | 对象存储（S3 / GCS / Azure Blob / MinIO） |
 | :--- | :--- | :--- |
-| 访问接口 | POSIX 文件系统，支持随机读写和原地修改单个字节 | HTTP REST API（`PUT` 整体上传、`GET` 整文件或 Range 字节区间下载），**不可原地修改** |
+| 访问接口 | POSIX（Linux 标准本地文件系统接口），支持随机读写和原地修改单个字节 | HTTP REST API（基于 HTTP 的网络接口，`PUT` 整体上传、`GET` 整文件或 Range 字节区间下载），**不可原地修改** |
 | 首字节延迟 | 0.05 ms 至 1 ms | 20 ms 至 100 ms |
-| 吞吐与容量 | 受限于单机带宽和挂载卷上限（如 EBS gp3 单卷 ≤ 16 TiB，io2 Block Express ≤ 64 TiB） | 几乎无限容量，多并发连接总吞吐可达数十 GB/s |
-| 持久性与容灾 | 单机损坏即丢失，应用层必须自建多副本同步与分片迁移 | 云厂商底层自动跨可用区纠删码冗余，持久性高达 **99.999999999%（11 个 9）** |
+| 吞吐与容量 | 受限于单机带宽和挂载卷上限（如 EBS gp3 单卷 ≤ 16 TiB，1024 进制太字节；io2 Block Express ≤ 64 TiB） | 几乎无限容量，多并发连接总吞吐可达数十 GB/s |
+| 持久性与容灾 | 单机损坏即丢失，应用层必须自建多副本同步与分片迁移 | 云厂商底层自动跨可用区纠删码（切块+校验块分散容错）冗余，持久性高达 **99.999999999%（11 个 9）** |
 | 计费模型 | 按**预分配容量**计费（用不完也要付钱，还必须留 20% 余量） | 按**实际使用字节**计费 + 按 API 请求次数计费（PUT 贵、大块 GET 极便宜） |
 
 理解对象存储的计费与延迟模型极其重要：**对象存储最怕“高频小文件 PUT”和“海量文件 LIST”，最喜欢“几十 MB 到几百 MB 的大文件顺序写 + 按字节范围（HTTP Range GET）精准读”**。OpenObserve 的整套存储与索引设计，全都是顺着对象存储的脾气长出来的。
@@ -410,7 +419,7 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
 反观 OpenObserve 的**存算分离（Stateless Compute + Shared Object Storage）**：
 
 - **数据保留从 30 天拉长到 365 天**：你几乎不需要加任何一台计算节点，只需多付 S3 上极便宜的冷数据存储费！
-- **查询高峰秒级/分钟级弹缩**：大促或线上故障全员查日志时，Kubernetes HPA 可以直接把无状态 `querier` Pod 从 3 个扩到 30 个，新 Pod 调度并拉起镜像后直接连接元数据目录和 S3 即可分担查询，**无需历史数据迁移**（需要注意的是，扩容瞬间因一致性哈希重新分配文件归属，新节点存在短暂的本地缓存冷启动窗口，P99 延迟会短时波动后迅速回落）。
+- **查询高峰秒级/分钟级弹缩**：大促或线上故障全员查日志时，Kubernetes HPA（Horizontal Pod Autoscaler，水平自动扩缩容控制器）可以直接把无状态 `querier` Pod（K8s 最小容器部署单元）从 3 个扩到 30 个，新 Pod 调度并拉起镜像后直接连接元数据目录和 S3 即可分担查询，**无需历史数据迁移**（需要注意的是，扩容瞬间因一致性哈希重新分配文件归属，新节点存在短暂的本地缓存冷启动窗口，P99 延迟会短时波动后迅速回落）。
 - **对比 Grafana Loki**：Loki 虽然也采用了 S3 对象存储，早期仅把日志存成纯文本 Chunk（Loki 3.x 虽引入结构化元数据与布隆过滤器加速点查，但多列聚合仍需解析文本）。而在 OpenObserve 里，日志经 WAL 缓冲后最终落地就是强类型的列式 Parquet 文件，既享受了 S3 的低成本弹性，又保留了分析型数据库级别的列裁剪与向量化聚合能力。
 
 ---
@@ -451,6 +460,8 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
   +================================================================+
 ```
 
+> **图注（首次出现术语速览）**：`Magic Bytes: "PAR1"`（文件魔数，用于校验文件确为 Parquet 格式）；`Delta Page` / `Dict Page`（差值编码页与字典编码页）；`Thrift`（Apache Thrift，紧凑的跨语言二进制元数据序列化格式）；`Little Endian`（小端字节序，低位字节存放在低地址）。
+
 这个设计最精妙之处在于 **Footer 放在文件末尾**，以及**精确的字节偏移表**：
 1. 写入时，引擎可以一边流式追加 Row Group，一边在内存里累积统计信息，直到所有行写完，再把完整的 Footer 追加到文件尾部（完美契合不可变顺序写，无需回写文件头）。
 2. 查询时，OpenObserve 的 Querier 根本不需要把一个 200 MB 的 Parquet 文件全量下载下来！它只需向 S3 发一次 **末尾 Range GET**（例如最后 64 KB），瞬间读出 Footer：
@@ -465,7 +476,7 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
 
 1. **JSON 键名彻底消失（先砍掉约 35% 体积）**：
    原始 JSON 里，每一行都要重复写 `"timestamp":`, `"service_name":`, `"http_status":`, `"pod_name":` 等几十个字段名，100 万行里光重复的键名、引号、冒号和逗号就占了超过 150 MB。在 Parquet 里，字段名只在文件末尾的 Footer Schema 中存**一次**，100 万行数据里零键名开销！
-2. **低基数字符串列（如 `service_name`、`level`、`region`）→ 字典编码 + RLE + Bit-Packing**：
+2. **低基数字符串列（如 `service_name`、`level`、`region`）→ 字典编码 + RLE + Bit-Packing（位打包，按恰好够表示最大值的最少比特位紧密存放）**：
    假设 100 万行日志里 `level` 只有 4 种取值（`INFO`、`WARN`、`ERROR`、`DEBUG`），且连续几百行都是 `INFO`。Parquet 先建立 4 项字典（`0=INFO, 1=WARN, 2=ERROR, 3=DEBUG`），再把这 100 万个索引做游程编码（如“连续 842 个 0”只需存两个整数）和 2-bit 位打包。原本 100 万 × 5 字节 = 5 MB 的文本，瞬间压到 **不到 50 KB（压缩比 > 100×）**。
 3. **时间戳列（`_timestamp`，64 位微秒整数）→ 差值编码（`DELTA_BINARY_PACKED`）**：
    原始 64 位时间戳每条占 8 字节，100 万行占 8 MB。因为 OpenObserve 在落盘和合并时会按 `_timestamp` 排序，相邻两条日志的时间差往往只有几十微秒，关闭字典编码直接做差值编码只需几个比特位，压缩后体积不到 **500 KB（压缩比 > 16×）**。
@@ -478,17 +489,17 @@ OpenObserve 不为所有字段默认构建沉重的倒排索引。对于绝大�
 
 ## 四、面向未来的演进：为什么引入新一代列存格式 Vortex？
 
-Parquet 诞生于 2013 年的 Hadoop 时代，虽然是当今大数据生态的绝对霸主，但在现代云原生高吞吐查询引擎（如 DataFusion）眼中，它暴露出三个历史包袱：
+Parquet 诞生于 2013 年的 Hadoop（经典开源大数据生态）时代，虽然是当今大数据生态的绝对霸主，但在现代云原生高吞吐查询引擎（如 DataFusion）眼中，它暴露出三个历史包袱：
 
 1. **压缩块解压粒度偏粗**：Parquet 为了高压缩率，通常把一大批值打成一整个 Zstd Page。哪怕经过倒排索引剪枝，你只需要取出某个 65,536 行 RowGroup 里的第 128 行和第 9,412 行，Parquet 依然必须把整个 Page 从头解压，浪费大量 CPU。
-2. **编码扩展僵化**：Parquet 规范演进缓慢，难以引入学术界近年的高速轻量级编码（如 BtrBlocks、Pco 浮点数值压缩、FSST 字符串局部随机访问压缩）。
+2. **编码扩展僵化**：Parquet 规范演进缓慢，难以引入学术界近年的高速轻量级编码（如 **BtrBlocks** 递归级联压缩框架、**Pco** 数值无损压缩、**FSST** 支持局部随机访问的字符串压缩）。
 3. **对象存储随机点读延迟高**：缺少原生延迟物化（Late Materialization）友好结构，在过滤条件复杂时容易过早解压不需要输出的列。
 
 因此，OpenObserve（v0.93.0 起）已经在底层存储和查询层原生引入了新一代开源列存格式 **Vortex**（通过配置 `ZO_VORTEX_COMPRESSION=o2` 启用专属压缩策略），与 DataFusion 和 Tantivy 索引构建器无缝衔接：
 
 - **更快的解压与随机行访问**：Vortex 借鉴了 BtrBlocks 级联压缩框架的思想，采用递归轻量级数组编码（如 **ALP** 浮点无损压缩、FSST 字符串压缩、Bit-Packing 级联），支持在几乎不解压无关数据的前提下按行号精准提取数据，**随机行读取速度比传统 Parquet 快数倍**。
 - **延迟物化（Late Materialization）**：先在压缩态或轻量编码态完成过滤条件计算，最后只对通过过滤的极少数行物化（解压并组装）其余展示列。
-- **无缝双格式共存**：在 OpenObserve 的对象存储与元数据目录里，Parquet 和 Vortex 文件共享同一套 `TableProvider` 抽象，允许集群按流或按时间平滑演进，既有 Parquet 的极高生态兼容性（方便外部 Spark/DuckDB/Trino 直接**只读**分析 S3 文件；切勿由外部引擎直接写入，否则无法登记进 `file_list`），又具备面向下一代云原生列存的性能上限。
+- **无缝双格式共存**：在 OpenObserve 的对象存储与元数据目录里，Parquet 和 Vortex 文件共享同一套 `TableProvider`（DataFusion 的表数据源抽象接口），允许集群按流或按时间平滑演进，既有 Parquet 的极高生态兼容性（方便外部 Spark/DuckDB/Trino 等主流分析型计算引擎直接**只读**分析 S3 文件；切勿由外部引擎直接写入，否则无法登记进 `file_list`），又具备面向下一代云原生列存的性能上限。
 
 ### 跨文件动态 Schema 演进（Schema Evolution）
 
@@ -512,7 +523,7 @@ OpenObserve 在对象存储（S3 / GCS / Azure Blob / 本地盘）上采用高�
       {file_id}.parquet
 ```
 
-以一个真实的生产路径为例（文件名采用 19 位时间序雪花 ID）：
+以一个真实的生产路径为例（文件名采用 19 位时间序雪花 ID，即含时间戳与序列号的全局唯一趋势递增整数）：
 
 ```text
   files/acme/logs/payment_api/2026/05/12/14/7192837461928374612.parquet
@@ -543,7 +554,7 @@ OpenObserve 为此提供了两项极其实用的分区机制：
 
 因此，OpenObserve 引入了独立的**元数据目录层（`file_list`）**：
 - **单机本地模式（`ZO_LOCAL_MODE=true`）**：内置零配置 **SQLite**（启用 SQLite 自身的 WAL 日志模式，注意区别于第 2 篇的写入 WAL），开箱即用。
-- **生产高可用集群模式（`ZO_LOCAL_MODE=false`）**：在 `v0.93.0` 中强制要求使用 **PostgreSQL**（`ZO_META_STORE=postgres`）作为高可靠事务型元数据存储，配合 **NATS** 进行节点心跳与集群协调（早期版本的 Etcd 协调模式已移除）。
+- **生产高可用集群模式（`ZO_LOCAL_MODE=false`）**：在 `v0.93.0` 中强制要求使用 **PostgreSQL**（`ZO_META_STORE=postgres`）作为高可靠事务型元数据存储，配合 **NATS** 进行节点心跳与集群协调（早期版本的分布式键值协调存储 Etcd 模式已移除）。
 
 `file_list` 表中为每一个数据文件记录了高度紧凑的结构化元信息（经 `src/infra/src/file_list/` 源码核验）：
 
@@ -577,12 +588,12 @@ OpenObserve 为此提供了两项极其实用的分区机制：
 3. **完全无状态的计算弹性**，扩容、缩容、故障自愈全都在秒级完成，彻底告别分片搬家。
 
 但任何架构都遵循物理守恒定律，这套存储底座也有两个必须正视的固有边界：
-- **不可原地更新（Append-Only）**：Parquet 文件一旦上传对象存储就是不可变的，不支持像 MySQL 那样高效执行 `UPDATE table SET x = 1 WHERE id = 42` 或单行随机删除。如果因合规（如 GDPR）必须抹除某用户的历史日志，只能通过重写受影响的 Parquet 文件来实现。所幸可观测性数据天生是不可变的时间序列事件，与这一特性完美契合。
+- **不可原地更新（Append-Only）**：Parquet 文件一旦上传对象存储就是不可变的，不支持像 MySQL 那样高效执行 `UPDATE table SET x = 1 WHERE id = 42` 或单行随机删除。如果因合规（如欧盟通用数据保护条例 GDPR）必须抹除某用户的历史日志，只能通过重写受影响的 Parquet 文件来实现。所幸可观测性数据天生是不可变的时间序列事件，与这一特性完美契合。
 - **小文件写入是天敌**：对象存储按 PUT 次数收费，且过多小文件会让 `file_list` 膨胀、查询首字节延迟飙升。
 
 这就引出了整本书最关键的工程难题：**既然对象存储严禁高频小写入，而线上微服务每秒都在源源不断地吐出几十万条日志，OpenObserve 如何在高吞吐写入的同时，做到几毫秒返回、进程崩溃不丢数据、刚写完 1 秒就能查到，而且还不把 S3 打成碎渣？**
 
-下一篇，我们沿着写入链路一路向下，完整拆解 OpenObserve 的 LSM 风格四级写入管线：[第 2 篇：高吞吐写入管线 —— WAL、内存批缓冲、流式 Parquet 落盘与数据不丢保障](./02-high-throughput-ingestion-and-wal.md)。
+下一篇，我们沿着写入链路一路向下，完整拆解 OpenObserve 的 LSM（Log-Structured Merge-Tree，日志结构合并树，靠顺序追加写+后台合并换取极高写入吞吐）风格四级写入管线：[第 2 篇：高吞吐写入管线 —— WAL、内存批缓冲、流式 Parquet 落盘与数据不丢保障](./02-high-throughput-ingestion-and-wal.md)。
 
 
 ---
@@ -594,7 +605,7 @@ OpenObserve 为此提供了两项极其实用的分区机制：
 上一篇末尾，我们留下了一个所有对象存储数据库都必须直面的尖锐矛盾：
 
 - **对象存储的脾气**：单次 `PUT` 延迟在 30 ms 至 100 ms，按请求次数计费，严禁高频写入几 KB 的小文件，只喜欢几十 MB 到几百 MB 的大块顺序上传。
-- **可观测性写入的现实**：成百上千台业务机器上的采集器（Fluent Bit、Vector、OpenTelemetry Collector、Prometheus）每秒都在疯狂发送成千上万批日志和指标，要求接口在 **几毫秒内返回 `200 OK`**；同时运维人员刚发布新版本，希望 **1 秒之内** 就能在控制台搜到刚打出来的最新报错日志；更关键的是，哪怕写入节点突然进程崩溃，已经返回 `200 OK` 的数据也绝不能凭空蒸发。
+- **可观测性写入的现实**：成百上千台业务机器上的采集代理（如 Fluent Bit、Vector、OpenTelemetry Collector、Prometheus）每秒都在疯狂发送成千上万批日志和指标，要求接口在 **几毫秒内返回 `200 OK`**；同时运维人员刚发布新版本，希望 **1 秒之内** 就能在控制台搜到刚打出来的最新报错日志；更关键的是，哪怕写入节点突然进程崩溃，已经返回 `200 OK` 的数据也绝不能凭空蒸发。
 
 如果直接写 S3，吞吐暴跌且小文件爆炸；如果只在内存攒够 128 MB 再写 S3，进程一崩就丢几分钟数据且热数据不可查。这一篇，我们就完整拆解 OpenObserve 是如何用一套 **LSM 风格四级写入流水线**，在“高吞吐、低延迟、不丢数据、实时可查、拒绝小文件”五个互相冲突的目标之间走钢丝并全部拿下的。
 
@@ -602,7 +613,7 @@ OpenObserve 为此提供了两项极其实用的分区机制：
 
 ## 一、零门槛前置知识：现代写入引擎的三块基石
 
-如果你没有读过 RocksDB 或 LSM-Tree（Log-Structured Merge-Tree）论文，先通过三个日常比喻建立核心直觉：
+如果你没有读过 RocksDB（高性能嵌入式键值存储引擎）或 LSM-Tree（Log-Structured Merge-Tree）论文，先通过三个日常比喻建立核心直觉：
 
 ### 1. WAL（Write-Ahead Log，预写式日志）
 
@@ -610,7 +621,7 @@ OpenObserve 为此提供了两项极其实用的分区机制：
 
 ### 2. MemTable（活跃内存表）与 Immutable（冻结只读表）
 
-数据写进 WAL 保底后，会同步写入内存中的 **MemTable**（在 OpenObserve 中，MemTable 底层直接存储 **Apache Arrow `RecordBatch`** 列式内存块）。为什么还要再分一个 **Immutable** 阶段？
+数据写进 WAL 保底后，会同步写入内存中的 **MemTable**（在 OpenObserve 中，MemTable 底层直接存储 **Apache Arrow `RecordBatch`**——由多列等长数组组成的内存列式数据批次）。为什么还要再分一个 **Immutable** 阶段？
 
 想象一下：当 MemTable 写满 64 MB 需要编码成 Parquet 写到磁盘时，编码和 Zstd 压缩可能需要几百毫秒。如果直接锁住 MemTable 等它刷完盘，这几百毫秒内所有新的 HTTP 写入请求都会被卡死！
 
@@ -626,13 +637,13 @@ LSM-Tree 的经典解法是**瞬间冻结切换**：把写满的旧 MemTable 标
 
 面对每秒数十万条日志的洪峰写入，不同开源方案的写入代价差异巨大：
 
-- **Elasticsearch**：每批文档进来，先写 Translog（WAL），再进内存缓冲，默认每秒执行一次 `Refresh` 生成新的 Lucene Segment 供搜索。为了维持近实时检索，写入节点必须同步扛住 **全字段分词、倒排索引构建、DocValues 生成、后台 Segment Merge 和 JVM 垃圾回收**。生产环境高吞吐写入时，CPU 往往率先被建索引打满，不得不额外在前面架设一套庞大的 Kafka + Logstash 集群削峰填谷。
+- **Elasticsearch**：每批文档进来，先写 Translog（WAL），再进内存缓冲，默认每秒执行一次 `Refresh`（刷新）生成新的 Lucene Segment（不可变索引分段）供搜索。为了维持近实时检索，写入节点必须同步扛住 **全字段分词、倒排索引构建、DocValues 生成、后台 Segment Merge 和 JVM 垃圾回收**。生产环境高吞吐写入时，CPU 往往率先被建索引打满，不得不额外在前面架设一套庞大的 Kafka（分布式消息队列）+ Logstash 集群削峰填谷。
 - **ClickHouse**：写入吞吐极高，但强依赖客户端自己攒成大批量（或开启 `async_insert` 服务端异步攒批）再提交；如果成百上千台业务机直接高频小批量同步直写，ClickHouse 很快会触发著名的 `Too many parts` 异常甚至拒绝写入。
 - **OpenObserve**：写入热路径只做轻量级 JSON 解析、Schema 校验、Snappy 压缩写 WAL 和内存 Arrow 追加，**把耗时的 Parquet 编码、大文件合并和重型索引构建全部推迟到后台异步执行**。单节点在轻量编码下即可承受高并发日志解析与缓冲，中小规模部署无需外挂 Kafka 即可直连采集器。
 
 | 维度 | Elasticsearch | ClickHouse | Grafana Loki | OpenObserve |
 | :--- | :--- | :--- | :--- | :--- |
-| 写入前置削峰依赖 | 生产常需 Kafka + Logstash | 需客户端攒批或 `async_insert` | 需 Promtail/Alloy 缓冲 | 内置本地 WAL + 内存背压熔断 |
+| 写入前置削峰依赖 | 生产常需 Kafka + Logstash | 需客户端攒批或 `async_insert` | 需 Promtail/Alloy（Grafana 采集代理）缓冲 | 内置本地 WAL + 内存背压熔断 |
 | 写入端 CPU 消耗 | 极高（全字段分词建倒排） | 中低（主键排序 + 压缩） | 低（按标签分桶压纯文本） | 低（轻量 Snappy + Arrow 追加） |
 | 动态 JSON 字段演进 | 支持，但易触发 Mapping 爆炸 | 较严格，JSON 列调优复杂 | 无结构化 Schema | 自动推导合并 + 宽表硬上限保护 |
 | 刚写入的数据可见性 | 默认 1 秒后（Refresh） | 立即（本地 Part） | 立即（查 Ingester 内存） | 立即（查询双路合并 MemTable/Immutable） |
@@ -672,6 +683,8 @@ LSM-Tree 的经典解法是**瞬间冻结切换**：把写满的旧 MemTable 标
      DB 健康检查(防孤儿) -> 本地小文件预合并 -> PUT S3 -> 登记 file_list
 ```
 
+> **图注（首次出现术语速览）**：`RwMap`（基于读写锁的并发哈希表）；`TTL`（Time To Live，生存时间，超时即触发轮转落盘）。
+
 这条流水线最核心的设计思想是**把“客户端响应延迟”与“对象存储落盘延迟”彻底解耦**：
 - **同步快路径（阶段 1 + 阶段 2）**：耗时仅几毫秒，数据安全写入本地 WAL 缓冲并进入内存 MemTable 后，立即返回 `200 OK`。
 - **异步刷盘路径（阶段 3 + 阶段 4）**：完全在后台线程池运行，积攒足够大的数据块再打包上传 S3，既榨干了列存压缩率，又把 S3 PUT 请求费压到了最低。
@@ -685,7 +698,7 @@ LSM-Tree 的经典解法是**瞬间冻结切换**：把写满的旧 MemTable 标
 ### 1. 工业级多协议全覆盖
 
 OpenObserve 的接入层（Axum HTTP + Tonic gRPC）原生兼容几乎所有主流可观测性采集生态，团队无需更换现有采集 Agent：
-- **日志协议**：原生 JSON / Multi / Elasticsearch `_bulk`、OTLP（HTTP Protobuf / HTTP JSON / gRPC，内建非法 UTF-8 字节清洗防止解析崩溃）、Splunk HEC、Grafana Loki Push、AWS Kinesis Firehose、GCP Pub/Sub、Datadog Logs。
+- **日志协议**：原生 JSON / Multi / Elasticsearch `_bulk`、OTLP（HTTP Protobuf 二进制序列化 / HTTP JSON / gRPC，内建非法 UTF-8 字符编码字节清洗防止解析崩溃）、Splunk HEC、Grafana Loki Push、AWS Kinesis Firehose（云流式投递服务）、GCP Pub/Sub（云消息队列）、Datadog Logs。
 - **指标协议**：Prometheus Remote Write（Snappy 压缩 Protobuf）、OTLP Metrics。
 - **链路与前端**：OTLP Traces、RUM 浏览器/移动端遥测上报。
 
@@ -693,16 +706,16 @@ OpenObserve 的接入层（Axum HTTP + Tonic gRPC）原生兼容几乎所有主�
 
 当突发流量（如线上服务死循环疯狂打错误日志，瞬间暴涨 50 倍）袭来时，最差的结局不是丢弃部分请求，而是写入节点被活活撑爆 OOM 或把本地磁盘写满导致整个进程挂死、连带影响其他健康租户。
 
-OpenObserve 在进入核心写入缓冲前设置了三道硬防线，任意一道触发立即返回 **`HTTP 503 Service Unavailable`**，把反压（Backpressure）精准传递回上游采集器（Fluent Bit / Vector 会自动在本地队列退避重试）：
+OpenObserve 在进入核心写入缓冲前设置了三道硬防线，任意一道触发立即返回 **`HTTP 503 Service Unavailable`**（服务暂不可用，指示客户端稍后退避重试），把反压（Backpressure）精准传递回上游采集器（Fluent Bit / Vector 会自动在本地队列退避重试）：
 
 1. **进程级 RSS 内存熔断器（`ZO_MEMORY_CIRCUIT_BREAKER_ENABLED`，默认 `false`，生产建议开启）**：实时监控进程实际物理内存占用，超过 `ZO_MEMORY_CIRCUIT_BREAKER_RATIO`（默认 `90`%）时触发熔断，回落至释放阈值以下后自动恢复。
 2. **MemTable 配额熔断器（默认常驻启用）**：检查全局原子指标 `INGEST_MEMTABLE_ARROW_BYTES`（所有活跃与冻结 MemTable 占用的 Arrow 字节总量）是否超过内存预算分配给 `MemoryConsumer::MemTable` 的配额。
-3. **零系统调用开销的磁盘空间熔断器（`ZO_DISK_CIRCUIT_BREAKER_ENABLED`，默认 `false`，生产建议开启）**：如果每次 HTTP 写入都调用一次操作系统 `statvfs` 检查本地 WAL 磁盘剩余空间，高并发下系统调用开销会非常可观。OpenObserve 的解法是后台每 **60 秒**异步刷新一次原子计数器 `NODE_DISK_TOTAL` 与 `NODE_DISK_USAGE`，写入热路径只做一次无锁原子读；阈值由 `ZO_DISK_CIRCUIT_BREAKER_THRESHOLD`（默认 `90`）控制：取值 `< 100` 时按已用百分比判定（如 `90` 即磁盘已用超过 90% 触发熔断）；取值 `≥ 100` 时按绝对剩余空间 MB 数判定。
+3. **零系统调用开销的磁盘空间熔断器（`ZO_DISK_CIRCUIT_BREAKER_ENABLED`，默认 `false`，生产建议开启）**：如果每次 HTTP 写入都调用一次操作系统 `statvfs`（查询挂载文件系统磁盘容量的系统调用）检查本地 WAL 磁盘剩余空间，高并发下系统调用开销会非常可观。OpenObserve 的解法是后台每 **60 秒**异步刷新一次原子计数器 `NODE_DISK_TOTAL` 与 `NODE_DISK_USAGE`，写入热路径只做一次无锁原子读；阈值由 `ZO_DISK_CIRCUIT_BREAKER_THRESHOLD`（默认 `90`）控制：取值 `< 100` 时按已用百分比判定（如 `90` 即磁盘已用超过 90% 触发熔断）；取值 `≥ 100` 时按绝对剩余空间 MB 数判定。
 
 ### 3. 动态 Schema 推导与两大“防脏数据”护栏
 
 每批 JSON 进来后，Schema 引擎自动扫描所有键值对，推导对应的 Apache Arrow 数据类型（`Int64`、`Float64`、`Boolean`、`Utf8` 等），并自动注入内部系统列：
-- **`_timestamp`**（`Int64`，微秒级 UTC 时间戳）：全局时间分区与排序基准；
+- **`_timestamp`**（`Int64`，微秒级 UTC 协调世界时时间戳）：全局时间分区与排序基准；
 - **`_o2_id`**（基于雪花算法 `SnowflakeIdGenerator` 生成的全局唯一行 ID）：用于精准分页与去重；
 - **`_o2_ingest_ts`**：服务端实际入库时间，便于排查采集端日志延迟。
 
@@ -714,7 +727,7 @@ OpenObserve 在进入核心写入缓冲前设置了三道硬防线，任意一�
   - `ZO_INGEST_ALLOWED_IN_FUTURE`（默认 **24 小时**）：超前当前时间 24 小时的未来记录被策略性丢弃。
   并且采用**记录级隔离丢弃**——同批次里的其他合法日志照常入库，绝不因为一条脏时间把整批请求全部拒掉。
 - **护栏二：宽表爆炸防护、嵌套拍平与类型冲突演进**
-  如果某段业务代码把动态请求 ID 或用户 UUID 当成了 JSON 的 Key（例如 `{"req_9f8a21...": "ok"}`），几分钟内就会制造出数万个列名，瞬间撑爆 Schema 缓存和 Parquet Footer。OpenObserve 强制执行 `ZO_COLS_PER_RECORD_LIMIT`（默认 **1,000 列**），单条记录字段数超限直接拦截并累加 `INGEST_ERRORS`（标签 `SCHEMA_CONFORMANCE_FAILED`）；同时按 `ZO_INGEST_FLATTEN_LEVEL`（默认 **3 层**）拍平嵌套 JSON，更深层结构自动序列化为 JSON 字符串保留。
+  如果某段业务代码把动态请求 ID 或用户 UUID（通用唯一识别码）当成了 JSON 的 Key（例如 `{"req_9f8a21...": "ok"}`），几分钟内就会制造出数万个列名，瞬间撑爆 Schema 缓存和 Parquet Footer。OpenObserve 强制执行 `ZO_COLS_PER_RECORD_LIMIT`（默认 **1,000 列**），单条记录字段数超限直接拦截并累加 `INGEST_ERRORS`（标签 `SCHEMA_CONFORMANCE_FAILED`）；同时按 `ZO_INGEST_FLATTEN_LEVEL`（默认 **3 层**）拍平嵌套 JSON，更深层结构自动序列化为 JSON 字符串保留。
   针对前文提到的字段类型冲突（如 `latency` 昨天是 `120` 今天变成 `"120ms"`）：在写入期 Schema 校验阶段，系统会尝试按已有列类型做安全转换或在开启宽化演化时将新文件列类型宽化为 `Utf8` 字符串；若遇到无法兼容的脏值则拒绝该记录并计入错误指标；跨文件查询时 DataFusion 再按宽化后的并集类型统一读取。此外，写入协议整体遵循 **At-least-once（至少一次）** 语义——当客户端遇到 `503` 或网络超时重试时，可能产生重复记录，需要业务侧幂等或利用 `_o2_id` 区分。
 
 ---
@@ -725,7 +738,7 @@ OpenObserve 在进入核心写入缓冲前设置了三道硬防线，任意一�
 
 ### 杀手锏一：`ProcessedBatch` 把 CPU 密集型转换移出串行消费循环
 
-早期的写入引擎通常这样写：HTTP 协程收到原始 JSON 字符串后，直接扔进一个 `mpsc` 通道，让后台唯一的消费协程负责把 JSON 转成 Arrow、压缩序列化，再写 WAL 和 MemTable。这种写法的致命瓶颈在于——**单条高流量 Stream 会彻底卡死在单个 CPU 核的 JSON 解析速度上**！
+早期的写入引擎通常这样写：HTTP 协程收到原始 JSON 字符串后，直接扔进一个 `mpsc`（Multi-Producer, Single-Consumer，多生产者单消费者）通道，让后台唯一的消费协程负责把 JSON 转成 Arrow、压缩序列化，再写 WAL 和 MemTable。这种写法的致命瓶颈在于——**单条高流量 Stream 会彻底卡死在单个 CPU 核的 JSON 解析速度上**！
 
 OpenObserve 反其道而行之：在多线程 HTTP/gRPC 工作线程上，并发把每批数据提前组装成 **`ProcessedBatch`**，里面同时包含：
 - `bytes_entries`：已经序列化好的 WAL 字节块；
@@ -741,7 +754,7 @@ OpenObserve 反其道而行之：在多线程 HTTP/gRPC 工作线程上，并发
 OpenObserve 把全局 `WRITERS` 拆分成多个独立分片桶（`Vec<RwMap<WriterKey, Arc<Writer>>>`），写入时按 `org_id` + `stream_name`（或结合线程 ID）计算 64 位哈希落入对应桶中。对于流量极其庞大的超级大流（例如全公司核心 API 网关日志），还支持将其隔离到独立的专属桶（`MEM_TABLE_INDIVIDUAL_STREAMS`），防止一条巨无霸流影响同桶其他小流的写入延迟。
 
 每个 `Writer` 内部包含极其简洁的核心状态：
-- `wal: Arc<RwLock<WalWriter>>`：本地 WAL 顺序写句柄；
+- `wal: Arc<RwLock<WalWriter>>`（线程安全共享读写锁包装的本地 WAL 顺序写句柄）；
 - `memtable: Arc<RwLock<MemTable>>`：内存活跃列存表；
 - `next_seq: AtomicU64`：无锁单调递增序列号；
 - `created_at: AtomicI64`：创建时间（用于 TTL 超时强制轮转）；
@@ -767,12 +780,14 @@ OpenObserve 把全局 `WRITERS` 拆分成多个独立分片桶（`Vec<RwMap<Writ
   +----------------------------------------------------------------+
 ```
 
+> **图注（首次出现术语速览）**：`sync_all()`（强制将文件内容与元数据同步刷落物理磁盘）；`BigEndian`（大端字节序，高位字节存于低地址，常用于网络协议与文件头）。
+
 写入每一帧数据时，有三个教科书级的系统工程细节：
 1. **单遍流式压缩 + CRC32 校验**：先在复用的缓冲区头部预留 8 字节占位（4B 校验和 + 4B 压缩长度），然后把 `Snappy FrameEncoder` 套在一个自定义的 `HasherWrapper` 上，数据只需在内存里流过**一遍**，同时完成 Snappy 压缩和压缩字节流的 CRC32 摘要计算，写完后回到偏移 `0` 处按大端序回填校验和与长度，彻底消除二次内存遍历。
 2. **缓冲区复用但强制 `shrink_to` 防“峰值记忆”**：如果某次写入偶发来了一个 50 MB 的超大批次，复用的 `Vec<u8>` 缓冲区会被瞬间撑大到 50 MB；而 Rust 的 `Vec::clear()` 只清零长度、**绝不释放底层容量**！如果不做处理，几百个 Writer 很快会造成几十 GB 的隐性内存滞留。OpenObserve 在每次 `write()` 开头都调用 `self.buffer.shrink_to(SOFT_MAX_BUFFER_LEN)`，用一行代码根除了长尾大包导致的堆内存膨胀。
-3. **Ack 时机与 `ZO_WAL_FSYNC_DISABLED` 的持久性权衡（极其重要）**：
+3. **Ack（写入确认应答）时机与 `ZO_WAL_FSYNC_DISABLED` 的持久性权衡（极其重要）**：
    - **默认同步写 WAL 后返回 `200 OK`**：默认 `ZO_WAL_WRITE_QUEUE_ENABLED=false`，HTTP 请求会等待 WAL 写入完成再返回 `200 OK`（若显式开启异步写队列模式，则入队即返回，吞吐更高但崩溃丢失窗口更大）。
-   - **默认关闭每帧 `fsync`（`ZO_WAL_FSYNC_DISABLED=true`）**：因为单机普通 SSD 的每秒 `fsync` 次数有限，如果每批日志都同步 `fsync`，写入吞吐会大幅下降。默认模式下仅文件头与轮转关闭时强制刷盘，常规帧依赖操作系统 Page Cache 顺序刷盘——在进程崩溃但宿主机未断电时，已 `write()` 进内核的数据均可回放恢复（但用户态 `ZO_WAL_WRITE_BUFFER_SIZE=16 KB` 缓冲中尚未提交给内核的尾部字节在 `SIGKILL` 强杀瞬间可能丢失）。
+   - **默认关闭每帧 `fsync`（强制内核将文件脏页刷入物理磁盘的系统调用，`ZO_WAL_FSYNC_DISABLED=true`）**：因为单机普通 SSD 的每秒 `fsync` 次数有限，如果每批日志都同步 `fsync`，写入吞吐会大幅下降。默认模式下仅文件头与轮转关闭时强制刷盘，常规帧依赖操作系统 Page Cache 顺序刷盘——在进程崩溃但宿主机未断电时，已 `write()` 进内核的数据均可回放恢复（但用户态 `ZO_WAL_WRITE_BUFFER_SIZE=16 KB` 缓冲中尚未提交给内核的尾部字节在 `SIGKILL` 强杀瞬间可能丢失）。
    - **宿主机物理断电场景**：在 `ZO_WAL_FSYNC_DISABLED=true` 时，内核缓冲区里最近几百毫秒到几秒的字节存在丢失窗口；且 Ingester 之间**不复制 WAL**，若本地盘彻底损坏则未上传数据会丢失。对金融审计等强持久性场景，可设 `ZO_WAL_FSYNC_DISABLED=false` + `ZO_WAL_DEDICATED_RUNTIME_ENABLED=true`，并配合 StatefulSet 持久卷 PVC 与上游采集器本地磁盘重试队列。
 
 当节点意外重启时，`ingester::init()` 会在**后台异步上下文**扫描 `wal` 目录，逐帧校验 CRC32（自动截断尾部未写完的半截损坏帧），把所有尚未落盘为 Parquet 的数据重新恢复并推送到 S3。哪怕本地 WAL 目录因为长期故障积压了上百万个文件，异步回放机制也绝不会卡住新流量的正常接入。
@@ -795,7 +810,7 @@ MemTable 不会无限制停留在内存里。以下任意一个条件满足时�
 2. **本地原子编码落盘**：由 `mem_dump_thread_num` 个后台协程消费路径队列，将 `Immutable` 里的多个 Arrow `RecordBatch` 合并编码为本地 `.tmp` 临时文件（Parquet 或多个冷小流合并打包的 Pack 格式）。只有当整个文件完整写入并刷盘后，才调用操作系统原子 **`fs::rename`** 将 `.tmp` 改名为正式的 `.parquet` 文件，随后才安全删除对应的旧 WAL 文件。如果在编码中途断电，重启时 `.tmp` 会被忽略，原始 WAL 依然完好无损。
 3. **后台批量推送 S3 与元数据登记**：
    上传协程每隔 **`ZO_FILE_PUSH_INTERVAL`（默认 2 秒）** 扫描本地已落盘的 Parquet 文件，执行以下严格顺序：
-   - **关键防呆：先做元数据 DB 健康检查（`file_list::health_check()`）**！如果此时元数据数据库（如 PostgreSQL）宕机或网络中断，上传任务宁可暂缓推送、让文件继续安全地待在 Ingester 本地盘上，从而**大幅降低**在 S3 留下无法被查询发现的“孤儿文件（Orphaned Files）”的风险（即便在极小概率的“S3 PUT 成功但 `file_list` 提交前进程崩溃”的 TOCTOU 窗口下，重启后仍会对同一对象键执行幂等重传并补齐登记）。
+   - **关键防呆：先做元数据 DB 健康检查（`file_list::health_check()`）**！如果此时元数据数据库（如 PostgreSQL）宕机或网络中断，上传任务宁可暂缓推送、让文件继续安全地待在 Ingester 本地盘上，从而**大幅降低**在 S3 留下无法被查询发现的“孤儿文件（Orphaned Files）”的风险（即便在极小概率的“S3 PUT 成功但 `file_list` 提交前进程崩溃”的 **TOCTOU**——检查与使用之间存在时间差——竞态窗口下，重启后仍会对同一对象键执行幂等重传并补齐登记）。
    - **本地小文件预合并与初始全文索引**：如果同分区短时间内产生了多个偏小的本地文件，先在本地预合并并按流配置按需生成初始 Tantivy 全文索引（而面向 256 个文件打包的转置 `.bf` 布隆过滤器则由后台 Compactor 统一构建）。
    - **严格提交顺序**：`PUT 数据文件至对象存储 S3` → `写入 file_list 元数据表` → `删除本地 Parquet 文件`。
 
@@ -805,7 +820,7 @@ MemTable 不会无限制停留在内存里。以下任意一个条件满足时�
 
 OpenObserve 用两招把绝大多数状态切换窗口的竞态条件严密收口：
 1. **双源并行查询**：只要查询时间范围覆盖了近期热窗口，Leader 不仅根据 `file_list` 把历史文件分给 Querier，还会同时把查询请求扇出给所有活跃的 Ingester。
-2. **基于单调递增 `memtable_id` 的内存快照去重**：每个 MemTable 创建时都被赋予全局单调递增的唯一编号 `memtable_id`（并编码在落盘文件元信息中）。Ingester 响应热查询时，先采集当前仍在活跃 `MemTable` 与 `IMMUTABLES` 中的 `memtable_ids` 集合，扫描本地尚未上传 S3 的 Parquet 文件时直接跳过已被内存读取过的 `memtable_id` 批次；而在本地 Parquet 登记进 `file_list` 之前绝不删除本地文件，确保不漏读（仅在 `file_list` 已提交但本地文件尚未 `unlink` 的毫秒级窗口内，理论存在极小概率的双端可见重叠，随后立即收敛）。
+2. **基于单调递增 `memtable_id` 的内存快照去重**：每个 MemTable 创建时都被赋予全局单调递增的唯一编号 `memtable_id`（并编码在落盘文件元信息中）。Ingester 响应热查询时，先采集当前仍在活跃 `MemTable` 与 `IMMUTABLES` 中的 `memtable_ids` 集合，扫描本地尚未上传 S3 的 Parquet 文件时直接跳过已被内存读取过的 `memtable_id` 批次；而在本地 Parquet 登记进 `file_list` 之前绝不删除本地文件，确保不漏读（仅在 `file_list` 已提交但本地文件尚未 `unlink` 移除目录项的毫秒级窗口内，理论存在极小概率的双端可见重叠，随后立即收敛）。
 
 ---
 
@@ -825,7 +840,7 @@ OpenObserve 用两招把绝大多数状态切换窗口的竞态条件严密收�
 
 ## 第 3 篇：用 DataFusion 查海量日志与指标 —— 四级剪枝、32 字节转置布隆过滤器与 Arrow Flight 分布式扇出
 
-存得再便宜、写得再快，如果线上半夜突发 P0 故障，你在搜索框里敲下一个 `trace_id` 或一条报错关键字，屏幕转圈两分钟都刷不出结果，那这套系统就是一堆废铁。
+存得再便宜、写得再快，如果线上半夜突发 P0（最高级别）严重故障，你在搜索框里敲下一个 `trace_id` 或一条报错关键字，屏幕转圈两分钟都刷不出结果，那这套系统就是一堆废铁。
 
 前两篇我们看到，OpenObserve 抛弃了 Elasticsearch 默认全字段倒排索引，把数据以列式 Parquet/Vortex 文件扔进了 S3。于是所有工程师最核心的疑问浮出水面：**没有常驻内存的全量倒排索引，面对 S3 上动辄几十 TB、几万个冷文件，OpenObserve 凭什么能在几百毫秒到几秒内，精准把你要的那 100 条日志捞出来，或者把过去 24 小时的 P99 延迟算出来？**
 
@@ -843,11 +858,11 @@ OpenObserve 用两招把绝大多数状态切换窗口的竞态条件严密收�
 
 **Apache Arrow** 是一套跨语言的**内存列式数据标准**，最基本的数据单元叫做 **`RecordBatch`**（例如每次装 8,192 行数据，按列连续存放在对齐的内存数组里）。
 
-**向量化执行（Vectorized Execution）** 则是直接拿整列数组喂给现代 CPU 的 **SIMD（单指令多数据，如 AVX2 / AVX-512 / NEON）** 指令集：一条 CPU 指令同时比较 8 个甚至 16 个 32 位整数（对于 64 位整数如 `_timestamp` 则是 AVX2 一次 4 个、AVX-512 一次 8 个）！因为数据紧密连续，CPU L1/L2 缓存命中率极高，吞吐量比逐行处理显著高出一个数量级。更重要的是，在 OpenObserve 里，**Ingester MemTable、Parquet 解码结果与 DataFusion 计算算子全部采用同一种 Arrow 内存列式布局**，集群间则通过 Arrow IPC 帧直接流式传输，省去了传统系统里昂贵的行列转换与 JSON/Protobuf 编解码开销。
+**向量化执行（Vectorized Execution）** 则是直接拿整列数组喂给现代 CPU 的 **SIMD（单指令多数据，如 x86 的 AVX2 / AVX-512 与 ARM 的 NEON 指令集）**：一条 CPU 指令同时比较 8 个甚至 16 个 32 位整数（对于 64 位整数如 `_timestamp` 则是 AVX2 一次 4 个、AVX-512 一次 8 个）！因为数据紧密连续，CPU 片上 L1/L2 高速缓存命中率极高，吞吐量比逐行处理显著高出一个数量级。更重要的是，在 OpenObserve 里，**Ingester MemTable、Parquet 解码结果与 DataFusion 计算算子全部采用同一种 Arrow 内存列式布局**，集群间则通过 **Arrow IPC**（进程间零拷贝列式二进制传输格式）帧直接流式传输，省去了传统系统里昂贵的行列转换与 JSON/Protobuf 编解码开销。
 
 ### 2. Apache DataFusion：嵌入式 Rust 查询引擎大脑
 
-自己从零写一套工业级 SQL 引擎（词法语法解析、类型推导、谓词下推、公共子表达式消除、哈希聚合、外部溢写排序、内存配额管理）需要几十人年投入。OpenObserve 深度嵌入了 Rust 生态的事实标准查询引擎 **Apache DataFusion**，它像一套精密的乐高引擎，暴露了完整的扩展钩子（自定义分析/优化规则、自定义标量/聚合函数 UDF/UDAF、自定义数据源 `TableProvider`），让 OpenObserve 可以把全部可观测性专属黑科技直接焊进引擎内核。
+自己从零写一套工业级 SQL 引擎（词法语法解析、类型推导、谓词下推、公共子表达式消除、哈希聚合、外部溢写排序、内存配额管理）需要几十人年投入。OpenObserve 深度嵌入了 Rust 生态的事实标准查询引擎 **Apache DataFusion**，它像一套精密的乐高引擎，暴露了完整的扩展钩子（自定义分析/优化规则、自定义标量/聚合函数 **UDF / UDAF**、自定义数据源 `TableProvider`），让 OpenObserve 可以把全部可观测性专属黑科技直接焊进引擎内核。
 
 ### 3. Bloom Filter（布隆过滤器）的数学直觉
 
@@ -856,7 +871,7 @@ OpenObserve 用两招把绝大多数状态切换窗口的竞态条件严密收�
 **布隆过滤器**用极小的二进制位图（Bitset）回答一个二元问题：“**这个值一定不在这个文件里，还是可能在这个文件里？**”
 - 它通过哈希函数把每个出现过的值映射到若干个比特位并置为 `1`；
 - 查询时，只要对应比特位里**有任意一位是 `0`**，就可以 **100% 确定该值绝对不在此文件中**（**零漏判 / Zero False Negatives**），直接把整个 Parquet 文件跳过；
-- 如果所有对应比特位都是 `1`，说明大概率存在（存在极低且可控的误判率，OpenObserve 默认 **`ZO_BLOOM_FILTER_FPP = 0.01`**，即 1% 误判），再去真正打开文件精确核对即可。
+- 如果所有对应比特位都是 `1`，说明大概率存在（存在极低且可控的误判率，OpenObserve 默认 **`ZO_BLOOM_FILTER_FPP = 0.01`**，FPP 即 False Positive Probability 误判率，默认 1%），再去真正打开文件精确核对即可。
 
 假设 1,000 个文件里只有 1 个包含你的 `trace_id`，在 1% 误判率下，布隆过滤器能瞬间帮你排除掉 **989 个无关文件**，I/O 直接砍掉 **98.9%**！
 
@@ -908,6 +923,8 @@ LIMIT 100
   阶段 7: Leader 流式汇聚 RecordBatch -> 全局排序/归并/LIMIT 100
 ```
 
+> **图注（首次出现术语速览）**：`SessionContext`（DataFusion 单次查询的执行会话上下文）；`doc_id`（索引中精确对应到 Parquet 行号的文档编号）；`TopK`（仅保留排序最前 K 条记录的剪枝算子）。
+
 下面我们重点深挖这套链路中最硬核的四个内核机制。
 
 ---
@@ -922,7 +939,7 @@ OpenObserve 并不是把 SQL 原封不动扔给默认 DataFusion，而是通过 
    - 全文检索：`match_all`、`fuzzy_match_all`、`str_match`；
    - 时间直方图：`histogram`、`time_range`、`date_format`；
    - 嵌套 JSON 与数组：`spath`、`arrjoin`、`arrcount` 以及全套 `datafusion-functions-json`；
-   - 安全分析（SIEM）IP 函数：`ip_cidr_contains`、`is_private_ip`、`ip_subnet`；
+   - 安全分析（SIEM，安全信息与事件管理）IP 函数：`ip_cidr_contains`（校验 IP 是否属于指定 CIDR 网段）、`is_private_ip`、`ip_subnet`；
    - 查询期动态转换：`transform_udf`（在查询时动态执行 VRL）、`cipher_udf`（敏感字段动态解密，企业版特性）；
    - 高基数近似聚合：`approx_topk`、`approx_topk_distinct`、`summary_percentile`。
 
@@ -955,7 +972,7 @@ OpenObserve 干脆用 100 多行纯 Rust 手写了一套支持局部 Range GET �
    block_idx = (high * num_blocks) >> 32
    ```
    既避开了耗时几十个 CPU 周期的整数取模指令，又不要求 `num_blocks` 必须是 2 的幂次。
-3. **用 8 个奇数常量 `SALT` 算出 8 位掩码**：取 `hash`（Parquet 规范定义的 `xxh64` 哈希）的低 32 位，分别与 Parquet 规范定义的 8 个 32 位奇数常量做**溢出回绕乘法（`wrapping_mul`，模 2³²）**，各取最高 5 位（`0..31`）作为该 `u32` 里的比特位偏移，得到一个 `[u32; 8]` 掩码（256 位块中每个 `u32` 各置 1 位，共 8 位）。
+3. **用 8 个奇数常量 `SALT` 算出 8 位掩码**：取 `hash`（Parquet 规范定义的极速 64 位非加密哈希 `xxh64`）的低 32 位，分别与 Parquet 规范定义的 8 个 32 位奇数常量做**溢出回绕乘法（`wrapping_mul`，模 2³²）**，各取最高 5 位（`0..31`）作为该 `u32` 里的比特位偏移，得到一个 `[u32; 8]` 掩码（256 位块中每个 `u32` 各置 1 位，共 8 位）。
 4. **10 行零拷贝核对**：从目标 32 字节块按小端序逐个取出 8 个 `u32`，只要有任意一个 `(word & mask[i]) != mask[i]`，立刻返回 `false`——**100% 确定该文件不包含此 `trace_id`！**
 
 ### 3. 点睛之笔：转置 `.bf` 布局 —— 1 次 S3 Range GET 筛掉 256 个文件！
@@ -990,13 +1007,13 @@ OpenObserve 在 Compactor 构建布隆过滤器时（受参数 `ZO_BLOOM_FILTER_
 
 ## 五、Tantivy + Puffin 单文件容器与 `SimpleSelectPruner` 提前终止
 
-布隆过滤器专治**高基数精确等值点查**（如 `trace_id = '...'`、`request_id = '...'`、`user_id = '...'`；注意对 `status = 500` 这类低基数字段几乎每个文件都会出现，布隆过滤器帮不上忙），但它无法回答**全文分词检索**（例如 `match_all('connection reset')`）。为此，OpenObserve 为用户明确标记为“全文检索”的列，按需构建了基于 Rust 最强全文引擎 **Tantivy**（启用了 Quickwit 对象存储优化特性）的旁路倒排索引。
+布隆过滤器专治**高基数精确等值点查**（如 `trace_id = '...'`、`request_id = '...'`、`user_id = '...'`；注意对 `status = 500` 这类低基数字段几乎每个文件都会出现，布隆过滤器帮不上忙），但它无法回答**全文分词检索**（例如 `match_all('connection reset')`）。为此，OpenObserve 为用户明确标记为“全文检索”的列，按需构建了基于 Rust 最强全文引擎 **Tantivy**（启用了云原生搜索引擎 Quickwit 的对象存储优化特性）的旁路倒排索引。
 
 ### 1. 为什么用 Iceberg Puffin 打包 Tantivy？
 
 原生 Tantivy 的一个索引段（Segment）包含约 7–8 个零碎文件（`.term` 词典、`.idx` 倒排表与词频、`.pos` 词位置、`.fast` 正排快字段、`.fieldnorm`、`.store`、`.del` 以及 `meta.json` 等）。如果直接把每个 Parquet 对应的这批 Tantivy 文件全扔进 S3，对象数量会暴增约 8 倍，写入 PUT 费和删除开销都会显著放大。
 
-OpenObserve 引入了 Apache Iceberg 生态的 **Puffin 单文件容器格式**（文件扩展名通常为 `.ttv` / `.puffin`）：
+OpenObserve 引入了 **Apache Iceberg**（主流开源云原生数据湖表格式）生态的 **Puffin 单文件容器格式**（文件扩展名通常为 `.ttv` / `.puffin`）：
 - **写入/合并侧**：把一个数据文件对应的全部 Tantivy 内部碎片打包进**单个容器文件**，在文件末尾写入统一的目录偏移 Footer，一次 S3 PUT 搞定。
 - **查询侧**：通过 `CachingDirectory` 和本地 Footer 缓存，查询时先读末尾 Footer，再按需用 HTTP Range GET **只拉取目标关键词对应的那几 KB 词典页和倒排表片段**，免去全量下载整个倒排索引文件的开销。
 
@@ -1031,14 +1048,14 @@ OpenObserve 在 Tantivy 剪枝阶段设计了极为聪明的 **`SimpleSelectPrun
 1. **Leader 节点（由 Router 将请求代理至某台 Querier 充当 Leader）**：
    - 从 `file_list` 获取候选文件清单，结合目标查询的 `SearchEventType` 自动路由到对应的 `RoleGroup`（人工查日志/大盘走 `Interactive` 组，定时告警/异步导出走 `Background` 组），选出当前健康的 Querier 节点列表；
    - 按 `ZO_FEATURE_QUERY_PARTITION_STRATEGY`（默认 **`file_hash`**，即按文件 ID 一致性哈希分发，也可选 `file_num` 或 `file_size`）将文件列表均匀切分给各 Querier——一致性哈希确保同一批热点文件大概率总被路由到同一台 Querier，大幅抬高该节点的本地磁盘与内存缓存命中率；
-   - 将 DataFusion 物理执行计划通过 `datafusion-proto` 序列化，连同文件分片清单通过 **Arrow Flight（构建在 HTTP/2 gRPC 之上的高性能列式流协议）** 并行扇出到各个 Querier；
+   - 将 DataFusion 物理执行计划通过 `datafusion-proto` 序列化，连同文件分片清单通过 **Arrow Flight（构建在多路复用 HTTP/2 gRPC 之上的高性能列式流协议）** 并行扇出到各个 Querier；
    - 同时，若时间窗口覆盖最近几分钟，Leader 并发向**所有活跃的 Ingester** 扇出查询，实时拉取仍留在 MemTable 与 Immutable 中的热数据。
 2. **Worker 节点（Querier 与 Ingester）**：
    - 收到物理计划后，将计算任务提交到隔离的 **`DATAFUSION_RUNTIME`** 线程池（绝不阻塞 gRPC 或 HTTP 网络线程）；
    - 优先从本地内存/磁盘缓存读取 Parquet 文件，执行过滤、列投影与**第一阶段局部聚合 / 局部 TopK**；
    - 直接把计算产出的 Arrow `RecordBatch` 封装为紧凑的 Arrow IPC 帧通过 Arrow Flight 流式返回给 Leader。
 3. **Leader 最终归并**：
-   - 以异步流式方式汇聚所有 Querier 和 Ingester 返回的中间 `RecordBatch`，在 `DATAFUSION_RUNTIME` 完成最终全局归并聚合、全局排序与 `LIMIT` 截断，以标准 JSON 或流式 SSE 返回前端。
+   - 以异步流式方式汇聚所有 Querier 和 Ingester 返回的中间 `RecordBatch`，在 `DATAFUSION_RUNTIME` 完成最终全局归并聚合、全局排序与 `LIMIT` 截断，以标准 JSON 或流式 **SSE（Server-Sent Events，服务端单向事件流推送）** 返回前端。
 
 ### 流式分页查询（Streaming Search）与超宽时间窗保护
 
@@ -1046,7 +1063,7 @@ OpenObserve 在 Tantivy 剪枝阶段设计了极为聪明的 **`SimpleSelectPrun
 
 OpenObserve 为此内建了 **分片流式查询（Streaming Search）** 机制：
 - Leader 将 30 天的大时间窗按时间倒序切成若干个自适应子区间（例如先查最近 1 小时、再查 1–6 小时、再查 6–24 小时……）；
-- 每扫完一个子区间，立即通过 **SSE（Server-Sent Events）** 把该时间段的日志直方图桶计数和最新命中行实时推送给前端渲染；
+- 每扫完一个子区间，立即通过 SSE 把该时间段的日志直方图桶计数和最新命中行实时推送给前端渲染；
 - 用户在 **1 秒内就能看到最近几个小时的报错趋势与日志明细**，如果此时已经定位到故障原因，点击“取消查询”即可立刻向所有 Querier 广播取消信号，省下后面 29 天的全部计算与 S3 读取开销！
 
 这是一种极具产品同理心的系统设计：用时间分片流式返回，把冷查询的“体感首屏延迟”从十几秒压低到了亚秒级。
@@ -1097,7 +1114,7 @@ OpenObserve 为此内建了 **分片流式查询（Streaming Search）** 机制�
 
 **PromQL** 是 Prometheus 发明的专用时序查询语言。很多只懂 SQL 的开发者常以为“把 PromQL 翻译成 SQL 不就行了？”——真动手写过的人都会崩溃，因为 PromQL 藏着三个让标准 SQL 极其别扭的原生语义：
 1. **Counter Reset（计数器重置处理）**：`http_requests_total` 是一个单调递增的计数器，但服务重启时会瞬间归零（如 `1000 → 1050 → 12 → 60`）。PromQL 的 `rate(http_requests_total[5m])` 必须自动识别 `1050 → 12` 是一次进程重启，把实际增量正确算作 `(1050 - 1000) + 12 + (60 - 12)`，而不是算出一个荒谬的负数！
-2. **默认 5 分钟回看窗口（`lookback_delta`）**：采集器每 15 秒抓一次点，可能和查询时间戳网格差了 3 秒。PromQL 在任意求值时间点 `t`，必须自动向前最多回看 5 分钟找到最新有效采样点，且若遇到 Prometheus 特殊的 `StaleNaN` 标记则立刻判定序列已下线。
+2. **默认 5 分钟回看窗口（`lookback_delta`）**：采集器每 15 秒抓一次点，可能和查询时间戳网格差了 3 秒。PromQL 在任意求值时间点 `t`，必须自动向前最多回看 5 分钟找到最新有效采样点，且若遇到 Prometheus 特殊的 `StaleNaN`（陈旧下线浮点标记值）则立刻判定序列已下线。
 3. **多维向量对齐（Vector Matching）**：两个不同指标相除（例如 `errors / on(service, env) group_left requests`）涉及复杂的多对一标签集合匹配语义。
 
 ### 2. 基数爆炸（High Cardinality）
@@ -1112,7 +1129,7 @@ OpenObserve 为此内建了 **分片流式查询（Streaming Search）** 机制�
 
 ### 4. RUM（Real User Monitoring，真实用户监控）
 
-后端指标和日志一切正常，但用户依然抱怨“页面打不开、点结算按钮没反应”——这就是前端盲区。**RUM** 通过在浏览器或移动端嵌入轻量级 SDK，直接采集真实用户侧的页面性能指标（Web Vitals：LCP、FID/INP、CLS）、JavaScript 报错堆栈、Fetch/XHR 接口耗时、用户点击事件流、**Session Replay（DOM 录像回放）** 以及产品转化漏斗，并通过注入 W3C `traceparent` HTTP 头把前端一次点击直接串联到后端的 `trace_id`。
+后端指标和日志一切正常，但用户依然抱怨“页面打不开、点结算按钮没反应”——这就是前端盲区。**RUM** 通过在浏览器或移动端嵌入轻量级 SDK（软件开发工具包），直接采集真实用户侧的页面性能指标（Web Vitals：LCP 最大内容绘制、FID/INP 交互延迟、CLS 布局偏移）、JavaScript 报错堆栈、Fetch/XHR（浏览器异步请求）接口耗时、用户点击事件流、**Session Replay（DOM 网页结构录像回放）** 以及产品转化漏斗，并通过注入 W3C（万维网联盟）标准 `traceparent` HTTP 追踪头把前端一次点击直接串联到后端的 `trace_id`。
 
 ---
 
@@ -1124,10 +1141,10 @@ OpenObserve 把所有可观测性信号合而为一的核心抽象极其干净�
 | :--- | :--- | :--- |
 | `Logs` | 半结构化日志与事件流 | 应用日志、网关访问日志、安全审计日志、RUM 事件与报错流 |
 | `Metrics` | 指标时间序列流（每个指标名对应一个独立 Stream） | Prometheus / OTLP 监控大盘、容量规划与阈值告警 |
-| `Traces` | 分布式链路 Span 流 | 微服务调用瀑布流、慢查询下钻、GenAI/LLM 调用追踪 |
+| `Traces` | 分布式链路 Span 流 | 微服务调用瀑布流、慢查询下钻、GenAI/LLM（大语言模型）调用追踪 |
 | `Profiles` | 持续性能剖析流（扩展枚举类型） | 生产环境 CPU / 内存分配火焰图分析 |
-| `ServiceGraph` | 自动推导的服务依赖拓扑流（企业版/扩展能力） | 微服务上下游调用拓扑图与 RED 黄金指标 |
-| `EnrichmentTables` | 静态/动态维表流 | GeoIP 地址库、CMDB 资产映射、错误码中文说明，供 VRL 富化 |
+| `ServiceGraph` | 自动推导的服务依赖拓扑流（企业版/扩展能力） | 微服务上下游调用拓扑图与 RED（请求率/错误率/耗时）黄金指标 |
+| `EnrichmentTables` | 静态/动态维表流 | GeoIP（IP 地理库）、CMDB（运维资产配置库）、错误码中文说明，供 VRL 富化 |
 
 （此外内部还定义了 `Filelist`、`Metadata`、`Index` 三类系统内部流类型，用于元数据转储与索引管理。）
 
@@ -1136,8 +1153,8 @@ OpenObserve 把所有可观测性信号合而为一的核心抽象极其干净�
 
 这一统一设计直接带来了四重结构性红利：
 1. **一套写入底座**：全部信号复用同一套 Ingester 分片 WAL、Arrow MemTable 与三道熔断器；
-2. **一套生命周期治理**：全部信号复用同一套 Compactor 合并引擎与两阶段 Retention 延迟删除；
-3. **一套权限与控制面**：一套 RBAC 权限、一套组织多租户隔离、一套 S3 桶、一套告警与看板平台；
+2. **一套生命周期治理**：全部信号复用同一套 Compactor 合并引擎与两阶段 Retention（数据留存期）延迟删除；
+3. **一套权限与控制面**：一套 RBAC（基于角色的访问控制）权限、一套组织多租户隔离、一套 S3 桶、一套告警与看板平台；
 4. **原生跨信号关联**：因为 Logs、Metrics、Traces、RUM 全部躺在同一个 DataFusion 可见的 Parquet 湖里，工程师可以直接写一条标准 SQL 把前端 RUM 报错、后端 Logs 堆栈和 Traces Span 耗时按 `trace_id` 关联分析！
 
 ```text
@@ -1178,7 +1195,7 @@ OpenObserve 把所有可观测性信号合而为一的核心抽象极其干净�
 
 写入时，只要当前指标流的 Schema 符合上述规范，OpenObserve 就会立刻激活 **`ColumnarStream` 列式快路径**：
 - 直接把 Protobuf 解码出来的数值和标签写入 `ColumnarBuckets`（Arrow 列式构建器），**全程零 JSON 对象创建、零序列化反序列化**；
-- 内部采用基于高速非加密哈希（`foldhash`）的 `hashbrown::HashMap` 映射标签名到列索引，避开 Rust 标准库默认 SipHash 的防碰撞计算开销；
+- 内部采用基于高速非加密哈希（`foldhash`）的 `hashbrown::HashMap` 映射标签名到列索引，避开 Rust 标准库默认抗攻击哈希算法 SipHash 的计算开销；
 - 一旦遇到某些特殊动态类型冲突，再平滑回退到通用 JSON 推导路径，做到性能与 100% 兼容性兼得。
 
 ### 2. 为什么列存对“高基数指标”宽容得多，但仍非毫无代价？
@@ -1191,18 +1208,18 @@ OpenObserve 把所有可观测性信号合而为一的核心抽象极其干净�
 
 ### 3. 原生 Rust PromQL 引擎 + `TableProvider` 解耦
 
-为了兼容全世界的 Grafana 仪表盘和 Prometheus 告警规则，OpenObserve 没有走脆弱的“PromQL 翻译成 SQL”捷径，而是在 Rust 中基于 `promql-parser` **从零原生实现了完整的 PromQL 求值引擎**，同时通过一个极简的 `TableProvider` trait 与底层存储解耦：
+为了兼容全世界的 Grafana 仪表盘和 Prometheus 告警规则，OpenObserve 没有走脆弱的“PromQL 翻译成 SQL”捷径，而是在 Rust 中基于 `promql-parser` **从零原生实现了完整的 PromQL 求值引擎**，同时通过一个极简的 `TableProvider` trait（Rust 接口抽象）与底层存储解耦：
 
 1. **语法解析与选择器提取**：`promql_parser` 将 PromQL 解析为 AST（`EvalStmt`），`MetricSelectorVisitor` 扫描整棵语法树，提取出所有涉及的指标流名称和标签匹配器（`=`、`!=`、`=~`、`!~`）。
 2. **列存与标签索引极速拉取**：`PromqlContext` 携带查询起止时间（`start`、`end`，当 `start == end` 时自动判定为瞬时查询 Instant Query）、步长（`interval`）以及默认 5 分钟回看窗口（`lookback_delta`），通过 `table_provider` 从底层 Parquet 文件和 Ingester MemTable 拉取命中的样本，并配合**专用指标标签索引（`src/metrics_index/`）**加速响应 Grafana 高频调用的 `/api/v1/series` 和 `/api/v1/label/<name>/values` 元数据接口。
-3. **原生 Rust 时序算子求值**：自底向上原生执行 `rate`（精准处理 Counter Reset）、`increase`、`irate`、`histogram_quantile`（支持 Prometheus **Native Histogram** 指数分桶直方图）、向量二元对齐运算和 `sum` / `avg` / `topk` 聚合，最终输出高度兼容 Prometheus HTTP API 的 `vector` 或 `matrix` 格式。
+3. **原生 Rust 时序算子求值**：自底向上原生执行 `rate`（精准处理 Counter Reset）、`increase`、`irate`、`histogram_quantile`（支持 Prometheus **Native Histogram** 指数分桶直方图）、向量二元对齐运算和 `sum` / `avg` / `topk` 聚合，最终输出高度兼容 Prometheus HTTP API 的 `vector`（瞬时向量）或 `matrix`（时间区间矩阵）格式。
 
 为了直观感受这条路径有多高效，我们走一遍 Grafana 面板发出一条典型 PromQL `sum by (service) (rate(http_requests_total{env="prod"}[5m]))`（查过去 1 小时，步长 60 秒）的执行全过程：
 1. **元数据与分区锁定**：引擎直接锁定 `StreamType::Metrics` 下的 `http_requests_total` 流，扩展起始时间 `start - 5m`（覆盖 `rate[5m]` 所需的左边界窗口），查 `file_list` 仅命中最近 2–3 个小时分区的少量 Parquet 文件；
 2. **极速列裁剪扫描**：从 Parquet 中只读取 `_timestamp`、`value`、`__hash__`、`env`、`service` 这 5 列，其余十几个标签列（如 `pod`、`instance`、`region`）完全不从 S3 拉取；
 3. **按 `__hash__` 紧凑分组计算速率**：因为每条时间序列在写入时就已经算好了 64 位整数 `__hash__`（64 位哈希碰撞概率在百万级序列下可忽略不计），求值器无需在查询期拼接几十字节的标签字符串做哈希表键，直接按 `u64` 哈希值高速分组，依次扫过每个 60 秒网格点完成 Counter Reset 检测与 `rate` 外推（extrapolation），最后按 `service` 累加输出标准的 Prometheus `matrix` 响应。
 
-与此同时，Prometheus 生态近年来力推的 **Native Histogram（原生指数分桶直方图）** 也获得了原生支持：过去为了算接口 P99，每个微服务不得不预定义 15 个静态 `le` 桶（产生 15 条独立时间序列，基数瞬间乘 15）；而 Native Histogram 把所有指数桶紧凑编码在单条时间序列内，OpenObserve 在接入层与 PromQL 引擎中解析这些桶并直接计算高精度分位数，大幅压低序列基数。
+与此同时，Prometheus 生态近年来力推的 **Native Histogram（原生指数分桶直方图）** 也获得了原生支持：过去为了算接口 P99，每个微服务不得不预定义 15 个静态 `le`（less than or equal，分桶上界）桶（产生 15 条独立时间序列，基数瞬间乘 15）；而 Native Histogram 把所有指数桶紧凑编码在单条时间序列内，OpenObserve 在接入层与 PromQL 引擎中解析这些桶并直接计算高精度分位数，大幅压低序列基数。
 
 ### 4. 后台降采样（Downsampling，企业版/规则驱动）
 
@@ -1222,8 +1239,8 @@ OpenObserve 把 OTLP Span 直接拍平为结构化 Parquet 宽表后，一举拿
    后台计算任务自动分析 Traces 流里的父子 Span 映射关系，自动推导出全公司的 **微服务调用依赖拓扑图**（`ServiceGraph` 流）以及每个服务的 **RED 指标（Rate 请求率、Errors 错误率、Duration 耗时分布）**——哪怕某些老旧业务服务根本没有埋点 Prometheus 指标，只要接了 OTLP Trace，照样自动长出完整的服务监控大盘！
 3. **原生 GenAI / LLM 链路语义富化**：
    针对当下爆发的 AI Agent 与大模型应用可观测性需求，OpenObserve 在 Traces 写入管道中原生内建了符合 OpenTelemetry GenAI 语义规范的 **`OtelIngestionProcessor`**：
-   - 自动识别 LLM 推理、向量检索和 Agent 工具调用 Span，归类为 `Generation`、`Embedding`、`Agent`、`Tool` 等观察类型；
-   - 自动提取模型名称（如 GPT/Claude/Gemini 型号）、Prompt/Completion 的 Input & Output Token 消耗量；
+   - 自动识别 LLM 推理、向量检索和 Agent 工具调用 Span，归类为 `Generation`（文本生成）、`Embedding`（向量嵌入）、`Agent`、`Tool` 等观察类型；
+   - 自动提取模型名称（如 GPT/Claude/Gemini 型号）、Prompt（输入提示词）/ Completion（输出补全）的 Input & Output Token 消耗量；
    - 结合组织级模型价格表，在入库阶段直接核算出每一次 AI 调用的实时美元成本，让团队可以直接用 SQL 统计“本周哪个 Agent 工作流烧掉了最多的 Token 费用”。
 
 ---
@@ -1268,7 +1285,7 @@ LIMIT 50
 ### 统一架构的坦诚权衡
 
 当然，统一底座并不意味着在每一个单项指标上都能无视物理定律击败纯专用内存引擎：
-- **极高频、亚 10 毫秒级指标大屏刷新**：如果你的核心监控大屏包含几百个面板、每 5 秒全体刷新一次，且苛求每一次 PromQL 在 10 ms 内返回，把近 2 小时数据全量常驻内存的 Prometheus 或 VictoriaMetrics 依然比基于对象存储的引擎更敏捷。OpenObserve 借助下一篇将详细拆解的 **多级本地缓存**（内存 + NVMe 磁盘）和 **后台指标降采样**，已将热指标查询压低到几十毫秒级别，但冷数据回源 S3 时的首字节延迟依然客观存在。
+- **极高频、亚 10 毫秒级指标大屏刷新**：如果你的核心监控大屏包含几百个面板、每 5 秒全体刷新一次，且苛求每一次 PromQL 在 10 ms 内返回，把近 2 小时数据全量常驻内存的 Prometheus 或开源时序库 VictoriaMetrics 依然比基于对象存储的引擎更敏捷。OpenObserve 借助下一篇将详细拆解的 **多级本地缓存**（内存 + NVMe 磁盘）和 **后台指标降采样**，已将热指标查询压低到几十毫秒级别，但冷数据回源 S3 时的首字节延迟依然客观存在。
 
 至此，我们已经看清了 OpenObserve 如何把四种信号装进同一套底座。然而一个生产系统真正跑上几天后，真正的考验才刚刚开始：**S3 里不断涌出的小文件如何治理？热查询如何避免反复回源 S3？脏日志怎么实时脱敏？实时告警和定时告警怎么做到不重不漏？**
 
@@ -1287,7 +1304,7 @@ LIMIT 50
 1. **小文件风暴**：Ingester 为了低延迟和防丢数据，每隔几十秒就会向 S3 刷出几 MB 的小 Parquet 文件，一天下来就是几万个碎文件，如何合并且不引发灾难性的写放大？
 2. **过期删数并发 404**：删除 30 天前的过期日志或已被合并的旧文件时，万一某台 Querier 正在读取这个文件，直接 `DELETE` S3 对象就会把线上查询炸出 `404 Not Found`，怎么保证安全？
 3. **热点查询回源税**：50 个研发同时开着“最近 1 小时报错大盘”每分钟自动刷新，如果每次都去 S3 拉取同样的文件，延迟和 S3 请求费都会爆表，多级缓存该怎么分层？
-4. **脏数据清洗与实时/定时告警**：日志里的手机号、银行卡怎么在落盘前安全脱敏？如何在不引入外部 Flink/Logstash 的情况下，既支持毫秒级关键字实时告警，又支持 5 分钟窗口聚合定时告警？
+4. **脏数据清洗与实时/定时告警**：日志里的手机号、银行卡怎么在落盘前安全脱敏？如何在不引入外部 Flink（分布式流计算引擎）/ Logstash 的情况下，既支持毫秒级关键字实时告警，又支持 5 分钟窗口聚合定时告警？
 
 这一篇，我们把这四块决定生产生死的拼图彻底拆解清楚。
 
@@ -1298,7 +1315,7 @@ LIMIT 50
 1. **写放大（Write Amplification）**：假设一个小时内分 10 次累计新写入 100 MB 原始数据（每次 10 MB）。如果后台压缩任务每来 10 MB 就把之前累积的旧文件重新读出来、解压、拼在一起再重新压缩写回 S3，累计写入总量就是 `10 + 20 + ... + 100 = 550 MB`——约 **5.5× 写放大**（若每次都重写整小时 100 MB 文件，则可达 10×）。写放大不仅消耗 CPU 和内存，在按 PUT 计费的对象存储上还会直接放大 API 费用。
 2. **LRU vs Time-LRU 缓存淘汰**：经典 **LRU（最近最少使用）** 只看谁最近被访问过；但在可观测性场景里，一次偶然的“查 6 个月前历史审计日志”如果把大量冷文件塞进缓存，会把正在被几十个大盘高频访问的“最近 1 小时热数据”全部挤出缓存（缓存污染）。**Time-LRU** 同时结合文件的**数据时间戳新鲜度**和访问热度，优先淘汰陈旧历史文件，天然克制一次性历史冷查带来的缓存污染。
 3. **两阶段延迟删除（Two-Phase Deletion / Grace Period）**：分布式系统删除共享文件的铁律——绝不“一步物理删除”，而是先在元数据目录里把文件逻辑摘除（让新查询不再看到它），等待一段足以覆盖所有在途长查询的**宽限期（Grace Period）**之后，再执行真正的物理 `DELETE`。
-4. **VRL（Vector Remap Language）**：由云原生日志采集器 Vector 社区打造的高性能、内存安全、强类型日志转换 DSL。与传统正则表达式或臃肿的 Logstash Grok 相比，VRL 在编译期就能校验语法和类型安全，运行在 Rust 内部几乎零序列化开销，执行速度比解释型脚本快一个数量级。
+4. **VRL（Vector Remap Language）**：由云原生日志采集器 Vector 社区打造的高性能、内存安全、强类型日志转换 DSL（领域特定语言）。与传统正则表达式或臃肿的 Logstash Grok（正则文本提取插件）相比，VRL 在编译期就能校验语法和类型安全，运行在 Rust 内部几乎零序列化开销，执行速度比解释型脚本快一个数量级。
 
 ---
 
@@ -1326,6 +1343,8 @@ LIMIT 50
           | (定时聚合查询)
   [ Scheduler 调度节点 ] ---> 定时告警状态机 (租约/静默/恢复/Incident)
 ```
+
+> **图注（首次出现术语速览）**：`QuickJS`（轻量级嵌入式 JavaScript 运行时引擎）；`Incident`（将同一根因引发的多条告警聚合而成的故障工单）。
 
 ---
 
@@ -1396,7 +1415,7 @@ Parquet 的 Footer（几 KB 到几十 KB）、Tantivy `.puffin` 的目录页脚�
 ### 3. 主力 L2 层：本地 NVMe / SSD 磁盘数据缓存（`ZO_DISK_CACHE_*`，默认开启）
 
 OpenObserve 默认**开启本地磁盘缓存**（`ZO_DISK_CACHE_ENABLED=true`），并且默认选用专为时序/日志优化的 **`time_lru`** 淘汰策略（`ZO_DISK_CACHE_STRATEGY=time_lru`）：
-- **自动容量规划**：`ZO_DISK_CACHE_MAX_SIZE=0`（默认）时，自动取本地挂载卷可用空间的 **50%** 且上限 **500 GB**，留足安全余量防写满宿主机磁盘；单台机器挂载多块高速 NVMe 盘时，还可通过 `ZO_DISK_CACHE_MULTI_DIR=dir1,dir2,dir3` 按文件哈希将不同文件分散存放在多块本地盘上（提升多盘并发 IOPS）。
+- **自动容量规划**：`ZO_DISK_CACHE_MAX_SIZE=0`（默认）时，自动取本地挂载卷可用空间的 **50%** 且上限 **500 GB**，留足安全余量防写满宿主机磁盘；单台机器挂载多块高速 NVMe 盘时，还可通过 `ZO_DISK_CACHE_MULTI_DIR=dir1,dir2,dir3` 按文件哈希将不同文件分散存放在多块本地盘上（提升多盘并发 IOPS，即每秒磁盘读写次数）。
 - **防大查询击穿与防冷数据污染**：
   - `ZO_DISK_CACHE_SKIP_SIZE`（默认最大缓存容量的 50%）：如果某条巨型全表查询一次需要扫描的总文件体积超过阈值，自动绕过磁盘缓存直读 S3，避免一条大查询把全节点热缓存洗空；
   - `ZO_DISK_CACHE_MAX_AGE_DAYS`（默认 0 不限，生产推荐按热查询窗口设为 `7` 或 `14`）：超过指定天数的陈旧历史文件直接从 S3 读取，不写入本地磁盘缓存，保护热数据不被偶发历史审计污染。
@@ -1412,7 +1431,7 @@ OpenObserve 的分布式查询 Leader 默认按 **`ZO_FEATURE_QUERY_PARTITION_ST
 
 ## 五、嵌入式 VRL 沙箱、QuickJS 与维表富化流水线
 
-在传统 ELK 架构里，想要把一条杂乱的 Nginx 访问日志解析成结构化字段、把里面的手机号做掩码脱敏、把噪音健康检查日志直接丢弃、再根据客户端 IP 补全城市与运营商信息，你不得不额外部署并维护一套沉重的 Logstash 或分布在全球几百台机器上的 Vector 配置文件——每次改一行脱敏规则都要走一遍漫长的 CI/CD 发布。
+在传统 ELK 架构里，想要把一条杂乱的 Nginx（主流开源 Web 反向代理服务器）访问日志解析成结构化字段、把里面的手机号做掩码脱敏、把噪音健康检查日志直接丢弃、再根据客户端 IP 补全城市与运营商信息，你不得不额外部署并维护一套沉重的 Logstash 或分布在全球几百台机器上的 Vector 配置文件——每次改一行脱敏规则都要走一遍漫长的 CI/CD（持续集成与持续发布）流程。
 
 OpenObserve 直接在服务端内置了可视化编排的 **Pipelines（数据处理流水线）**，支持三种执行时机：
 1. **实时写入流水线（Real-time Pipeline）**：在数据进入 Ingester 落盘 WAL 之前执行，支持过滤丢弃无用噪音日志（直接省下 S3 存储费！）、字段提取、敏感信息脱敏、动态路由到不同目标流；
@@ -1423,20 +1442,20 @@ OpenObserve 直接在服务端内置了可视化编排的 **Pipelines（数据�
 
 流水线支持两种脚本引擎：**VRL（Vector Remap Language，首选推荐：编译期完成语法与类型检查，运行时在 Rust 进程内直接解释执行编译后的 AST，每条记录仅需在 JSON 与 VRL `Value` 间做轻量内存转换，省去跨进程 RPC 开销）** 与 **嵌入式 QuickJS（满足熟悉 JavaScript 的研发，受 `js_function_max_execution_time_secs` 执行超时保护）**。
 
-这里有一个极易被忽视、却体现顶级安全工程素养的细节：**既然普通租户工程师可以在 Web UI 上自由编写 VRL 脚本并由 OpenObserve 服务端实时编译执行，如果攻击者写一段 VRL 调用 `http_request("http://169.254.169.254/latest/meta-data/")` 发起云元数据 SSRF 攻击，或者调用 `get_env_var("ZO_META_POSTGRES_DSN")` 窃取数据库密码怎么办？**
+这里有一个极易被忽视、却体现顶级安全工程素养的细节：**既然普通租户工程师可以在 Web UI（网页控制台）上自由编写 VRL 脚本并由 OpenObserve 服务端实时编译执行，如果攻击者写一段 VRL 调用 `http_request("http://169.254.169.254/latest/meta-data/")` 发起云元数据 SSRF（服务端请求伪造，诱导服务端探测内网敏感地址）攻击，或者调用 `get_env_var("ZO_META_POSTGRES_DSN")`（DSN 即数据库连接串）窃取数据库密码怎么办？**
 
 OpenObserve 在 VRL 编译期硬编码了一道**不可绕过的安全沙箱黑名单（`DENIED_VRL_FUNCTIONS`）**，从语法树阶段直接彻底封禁所有高危能力：
 - 禁止网络探测与 SSRF：`http_request`、`dns_lookup`、`reverse_dns`；
 - 禁止窥探宿主机环境：`get_env_var`、`get_hostname`；
 - 禁止读取宿主机任意文件：`parse_proto`、`encode_proto`、`validate_json_schema`，以及任何允许传入宿主机文件路径的命名参数（如 `parse_groks` 的 `alias_sources`、`parse_etld` 的 `psl`）。
 
-同时，为了满足合法的业务富化需求，OpenObserve 提供了安全的**维表机制（Enrichment Tables）**：包括全局内置的 MaxMind GeoIP 地址库（`GLOBAL_ENRICHMENT_TABLES`）以及租户自行上传的 CSV/流式维表（如 CMDB 主机归属表、错误码映射表）。VRL 脚本只需一行 `get_enrichment_table_record(...)` 就能在微秒内完成安全内存查表富化。
+同时，为了满足合法的业务富化需求，OpenObserve 提供了安全的**维表机制（Enrichment Tables）**：包括全局内置的 MaxMind GeoIP（主流 IP 地理位置库，`GLOBAL_ENRICHMENT_TABLES`）以及租户自行上传的 CSV（逗号分隔纯文本表格）/流式维表（如 CMDB 主机归属表、错误码映射表）。VRL 脚本只需一行 `get_enrichment_table_record(...)` 就能在微秒内完成安全内存查表富化。
 
 ---
 
 ## 六、统一告警引擎：实时告警 vs 定时告警
 
-告警是可观测性闭环的最后一环。传统“三烟囱”方案里，日志告警靠 ElastAlert、指标告警靠 Prometheus Alertmanager、链路告警又是一套规则，值班人员每天被三套互不相通的告警渠道轰炸。
+告警是可观测性闭环的最后一环。传统“三烟囱”方案里，日志告警靠 ElastAlert（Elasticsearch 告警工具）、指标告警靠 Prometheus Alertmanager（Prometheus 官方告警路由与降噪组件）、链路告警又是一套规则，值班人员每天被三套互不相通的告警渠道轰炸。
 
 OpenObserve 用同一套 `Alert` 数据模型统一覆盖 Logs、Metrics 和 Traces，并通过核心开关 `is_real_time: bool` 优雅地拆分成两条互补的执行路径：
 
@@ -1452,7 +1471,7 @@ OpenObserve 用同一套 `Alert` 数据模型统一覆盖 Logs、Metrics 和 Tra
 - **分布式租约防重复触发（Leases）**：多台 Scheduler 高可用部署时，通过分布式租约确保同一条定时告警在同一个评估周期内只执行一次、只发一条通知；
 - **静默窗口与维护期（Silence & Downtimes）**：防止故障持续期间每分钟连发 60 条重复短信轰炸值班手机；
 - **自动恢复通知（Auto-Recovery）**：当错误率回落至阈值以下时，自动发出“已恢复”通知闭环；
-- **事件聚合升级（Incidents）**：将同一根因引发的多条关联告警聚合成单一 Incident 工单，通过内置模板引擎一键推送至 Slack、PagerDuty、Opsgenie、Teams、钉钉、飞书、Email、Webhook 或 AWS SNS。
+- **事件聚合升级（Incidents）**：将同一根因引发的多条关联告警聚合成单一 Incident 工单，通过内置模板引擎一键推送至 Slack、PagerDuty、Opsgenie、Teams、钉钉、飞书、Email、Webhook（HTTP 事件回调接口）或 AWS SNS（云消息推送服务）。
 
 ---
 
@@ -1465,7 +1484,7 @@ OpenObserve 用同一套 `Alert` 数据模型统一覆盖 Logs、Metrics 和 Tra
 - **信号统一**：Logs / Metrics（列式快路径 + 原生 PromQL）/ Traces（GenAI 富化 + ServiceGraph）/ RUM 四维合一；
 - **生产治理**：防写放大 Compactor + 两阶段安全删数 + 多级缓存 + VRL 沙箱 + 实时/定时双模告警。
 
-理论和原理全部打通了，但真正要把 OpenObserve 部署到生产环境扛住每天几 TB 的流量，或者在系统设计面试中与资深架构师正面交锋，你还需要最后一份“**实战作战手册**”：单机/HA 集群/SuperCluster 到底怎么画拓扑？十几个核心 `ZO_*` 环境变量怎么调优？遇到小文件风暴、OOM、慢查询、元数据瓶颈怎么一针见血排查？OpenObserve 与 Elasticsearch、Loki、ClickHouse、VictoriaLogs 到底该怎么选？
+理论和原理全部打通了，但真正要把 OpenObserve 部署到生产环境扛住每天几 TB 的流量，或者在系统设计面试中与资深架构师正面交锋，你还需要最后一份“**实战作战手册**”：单机/HA 集群/SuperCluster 到底怎么画拓扑？十几个核心 `ZO_*` 环境变量怎么调优？遇到小文件风暴、OOM、慢查询、元数据瓶颈怎么一针见血排查？OpenObserve 与 Elasticsearch、Loki、ClickHouse、VictoriaLogs（轻量级高性能开源日志库）到底该怎么选？
 
 最后一篇，我们奉上压轴干货：[第 6 篇：生产部署拓扑、参数调优矩阵、故障排查与十大深度架构问答](./06-production-tuning-pitfalls-and-faq.md)。
 
@@ -1533,15 +1552,17 @@ OpenObserve 最大的工程红利之一是**平滑演进的拓扑弹性**：初�
                                  +------------------------------+
 ```
 
+> **图注（首次出现术语速览）**：`Load Balancer / Ingress`（云负载均衡器 / Kubernetes 集群入口网关）。
+
 **HA 集群规划四条黄金法则**：
 1. **隔离 `Interactive` 与 `Background` Querier（企业版/多工作组能力）**：通过 `ZO_NODE_ROLE_GROUP=interactive` 和 `background` 物理隔离两套查询池，防止重型定时告警或 30 天报表导出拖垮值班人员的前台排障界面。
-2. **Ingester 必须挂载独立持久卷（StatefulSet PVC）**：用于存放本地 WAL 和未上传的临时 Parquet；其余角色（Router、Querier、Compactor、Scheduler）均为无状态（Querier 仅挂本地高速临时盘 `emptyDir` / Local NVMe 做磁盘缓存），可由 K8s HPA 弹性扩缩——但注意每次 Querier 扩缩容会令一致性哈希重新映射约 `1/N` 的文件归属，引发短暂的缓存冷启动波动，随后命中率迅速恢复。
-3. **PostgreSQL 元数据面独立高可用**：采用主从托管 RDS（如 AWS Aurora / Cloud SQL），开启 PgBouncer 连接池并定期监控 `file_list` 表索引膨胀。
+2. **Ingester 必须挂载独立持久卷（StatefulSet PVC）**：用于存放本地 WAL 和未上传的临时 Parquet；其余角色（Router、Querier、Compactor、Scheduler）均为无状态（Querier 仅挂本地高速临时盘 `emptyDir`——K8s 随 Pod 销毁清空的临时卷——或 Local NVMe 做磁盘缓存），可由 K8s HPA 弹性扩缩——但注意每次 Querier 扩缩容会令一致性哈希重新映射约 `1/N` 的文件归属，引发短暂的缓存冷启动波动，随后命中率迅速恢复。
+3. **PostgreSQL 元数据面独立高可用**：采用主从托管 RDS（云托管关系型数据库，如 AWS Aurora / Cloud SQL），开启 **PgBouncer**（PostgreSQL 轻量级连接池代理）并定期监控 `file_list` 表索引膨胀。
 4. **Compactor 按大流复杂度按需配 `FlattenCompactor`**：若存在深度嵌套 JSON 宽表，可单独拆分 `ZO_NODE_ROLE=flattencompactor` 避免影响常规日志压缩。
 
 ### 3. 模式三：跨区域多集群联邦（SuperCluster，企业版特性，全球化 / PB 级）
 
-对于跨国业务（数据因合规要求必须留在欧盟、北美、亚太各自本地 S3 桶，不能跨境复制），或单一集群数据量突破 PB 级的大厂，OpenObserve 提供了 **SuperCluster（Leader-Follower 联邦架构）**：
+对于跨国业务（数据因合规要求必须留在欧盟、北美、亚太各自本地 S3 桶，不能跨境复制），或单一集群数据量突破 PB（拍字节，1 PB = 1,024 TB）级的大厂，OpenObserve 提供了 **SuperCluster（Leader-Follower 联邦架构）**：
 - 每个区域部署一套独立自治的 Follower 集群，数据就近写入本地 S3 与本地 PostgreSQL，零跨区写流量费；
 - 顶层部署一个轻量级 **SuperCluster Leader**，当总部架构师或安全团队发起全局排查时，Leader 通过 gRPC / Arrow Flight 将查询并行扇出到各区域 Follower 集群，在各区域本地完成剪枝和第一阶段聚合，只把极小的归并结果传回 Leader 汇总展示，兼顾数据主权合规与全球单一视图。
 
@@ -1641,7 +1662,7 @@ OpenObserve 最大的工程红利之一是**平滑演进的拓扑弹性**：初�
 
 ### 故障 2：高基数 / 宽表 JSON 日志引发 Ingester 或 Querier OOM
 
-- **典型症状**：Ingester 频繁返回 `HTTP 503`（触发 `MemoryTableOverflowError` 熔断）或 Pod 被 K8s `OOMKilled`；Querier 执行某条 `SELECT *` 时内存瞬间打满。
+- **典型症状**：Ingester 频繁返回 `HTTP 503`（触发 `MemoryTableOverflowError` 熔断）或 Pod 被 K8s `OOMKilled`（因内存超限被内核强杀）；Querier 执行某条 `SELECT *` 时内存瞬间打满。
 - **常见根因**：
   1. 某业务服务把动态 UUID、时间戳或 URL 当成了 JSON 对象的 Key（例如 `{"user_89123": {...}}`），导致单个流 Schema 膨胀至数千列，Parquet Writer 为每一列分配独立缓冲区，内存呈线性暴涨；
   2. Querier 的 `ZO_MEMORY_CACHE_DATAFUSION_MEMORY_POOL` 被误设为 `none`，或者同时开启了 `ZO_MEMORY_CACHE_ENABLED=true` 导致堆外/页缓存叠加超限。
@@ -1672,18 +1693,18 @@ OpenObserve 最大的工程红利之一是**平滑演进的拓扑弹性**：初�
 - **止血与根治**：
   1. 治理小文件（见故障 1），确保单流文件数维持在合理区间；
   2. 配置 `ZO_COMPACT_RETENTION_ALLOWED_HOURS=2,3,4,5`，把重型过期删数移到凌晨低峰期；
-  3. 在 OpenObserve 集群与 PostgreSQL 之间引入 **PgBouncer** 连接池，并定期检查 PostgreSQL `autovacuum` 是否跟得上 `file_list` 的高频增删（防止表膨胀 Bloat）。
+  3. 在 OpenObserve 集群与 PostgreSQL 之间引入 **PgBouncer** 连接池，并定期检查 PostgreSQL `autovacuum`（自动清理过期死元组回收空间的后台进程）是否跟得上 `file_list` 的高频增删（防止表膨胀 Bloat）。
 
 ### 故障 5：Ingester 宕机前的 WAL 丢失风险与持久性加固
 
-- **典型症状**：K8s 集群发生宿主机意外断电或 Spot 实例被强制抢占回收后，发现故障前最后 30 秒到 2 分钟的日志在控制台查不到。
+- **典型症状**：K8s 集群发生宿主机意外断电或 Spot 实例（云厂商低价但可能随时被抢占回收的竞价虚拟机）被强制回收后，发现故障前最后 30 秒到 2 分钟的日志在控制台查不到。
 - **常见根因**：
   1. Ingester 部署在了无持久卷的 `emptyDir` 临时存储上，Pod 漂移到新节点后，旧节点本地磁盘里尚未上传 S3 的 WAL 和本地 Parquet 永久丢失；
   2. `ZO_WAL_FSYNC_DISABLED=true`（默认）在操作系统直接物理断电瞬间，内核 Page Cache 里最近几百毫秒的 WAL 尚未落盘。
 - **止血与根治**：
   1. 生产 Ingester 严禁使用 Spot 实例与 `emptyDir`，必须使用 **StatefulSet + 独立云盘 PVC**（注意 Ingester 之间不复制 WAL；缩容时必须严格按“摘流 → 优雅停机刷盘并等 S3 上传完毕 → 再删 PVC”操作，防止丢失未上传数据）；
   2. 金融审计等高持久性场景，设置 `ZO_WAL_FSYNC_DISABLED=false` + `ZO_WAL_DEDICATED_RUNTIME_ENABLED=true`；
-  3. 优雅停机配合 K8s `terminationGracePeriodSeconds`（建议 ≥ 120 秒），给 `ingester::flush_all()` 留足刷盘时间；同时在上游采集器（Vector / Fluent Bit）开启本地磁盘重试队列（Disk Buffer）作为应对整块云盘或单 AZ 故障的最后一道防线。
+  3. 优雅停机配合 K8s `terminationGracePeriodSeconds`（建议 ≥ 120 秒），给 `ingester::flush_all()` 留足刷盘时间；同时在上游采集器（Vector / Fluent Bit）开启本地磁盘重试队列（Disk Buffer）作为应对整块云盘或单 AZ（可用区）故障的最后一道防线。
 
 ---
 
@@ -1695,10 +1716,10 @@ OpenObserve 最大的工程红利之一是**平滑演进的拓扑弹性**：初�
 
 没有绝对的第一，只有与业务约束最匹配的解：
 - **选 OpenObserve**：希望用**一套轻量级系统同时吃掉 Logs + Metrics + Traces + RUM**，成本极度敏感（拥抱 S3 + Parquet），团队规模小不愿维护三四套集群，同时需要强结构化 SQL 聚合 + 原生 PromQL + 开箱即用的 VRL 流水线与告警 UI。
-- **选 Elasticsearch / OpenSearch**：核心诉求不是流水日志归档，而是**面向 C 端业务的亚毫秒级高并发全文相关性检索**（如电商搜索、站内搜索、复杂中文分词 BM25 打分），预算充足且有专职运维团队。
+- **选 Elasticsearch / OpenSearch（Elasticsearch 开源分支）**：核心诉求不是流水日志归档，而是**面向 C 端业务的亚毫秒级高并发全文相关性检索**（如电商搜索、站内搜索、复杂中文分词 BM25 文本相关性打分），预算充足且有专职运维团队。
 - **选 Grafana Loki**：团队已经深度绑定 Grafana + Mimir + Tempo 全家桶，日志几乎只按 `app`/`namespace` 标签过滤后 `grep` 翻看，几乎不做复杂多字段 SQL 聚合。
-- **选 ClickHouse**：需要**极端高并发、亚秒级复杂宽表 OLAP 实时分析**（如实时广告归因、秒级千万行大屏 BI），且团队具备自建采集网关、Schema 治理、PromQL 适配和专职 DBA 运维集群的能力。
-- **选 VictoriaLogs**：追求**极致纯日志写入与全文检索性价比**（基于本地/挂载磁盘，无原生对象存储层，支持单机与集群模式，LogsQL 语法简洁、内存占用极低），但不需要统一的 Traces/RUM 平台和标准 SQL 生态。
+- **选 ClickHouse**：需要**极端高并发、亚秒级复杂宽表 OLAP 实时分析**（如实时广告归因、秒级千万行大屏 BI 商业智能报表），且团队具备自建采集网关、Schema 治理、PromQL 适配和专职 DBA 运维集群的能力。
+- **选 VictoriaLogs**：追求**极致纯日志写入与全文检索性价比**（基于本地/挂载磁盘，无原生对象存储层，支持单机与集群模式，LogsQL 专用查询语法简洁、内存占用极低），但不需要统一的 Traces/RUM 平台和标准 SQL 生态。
 
 ### Q2：OpenObserve 的 Schema-on-Write 与 Schema-on-Read 是如何平衡演进的？
 
@@ -1723,7 +1744,7 @@ OpenObserve 走的是**“写入期自动推导 + 读时期宽容合并（Auto-E
 
 ### Q5：为什么 OpenObserve 放弃自己写查询引擎，选择深度嵌入 Apache DataFusion？
 
-自研一套支持完整 SQL-92、窗口函数、子查询、向量化 SIMD、外部溢写排序（Spill-to-Disk）和复杂 CBO/RBO 优化器的引擎至少需要 50 人年，且极易在边缘 SQL 语义上 Bug 频出。嵌入 DataFusion 让 OpenObserve 站在整个 Apache Arrow 开源社区的肩膀上，免费享受每年数百位顶级数据库内核工程师的向量化优化红利，同时把自己的核心研发火力 100% 集中在**可观测性差异化武器**上（32B 转置 SBBF、Tantivy Puffin、`SimpleSelectPruner`、原生 PromQL 引擎和 Metrics 列式快路径）。
+自研一套支持完整 SQL-92（经典标准 SQL 规范）、窗口函数、子查询、向量化 SIMD、外部溢写排序（Spill-to-Disk）和复杂 CBO/RBO（基于代价/基于规则）优化器的引擎至少需要 50 人年，且极易在边缘 SQL 语义上 Bug 频出。嵌入 DataFusion 让 OpenObserve 站在整个 Apache Arrow 开源社区的肩膀上，免费享受每年数百位顶级数据库内核工程师的向量化优化红利，同时把自己的核心研发火力 100% 集中在**可观测性差异化武器**上（32B 转置 SBBF、Tantivy Puffin、`SimpleSelectPruner`、原生 PromQL 引擎和 Metrics 列式快路径）。
 
 ### Q6：热数据在 Ingester 内存、冷数据在 S3，状态切换瞬间怎么保证既不漏查也不重查？
 
@@ -1738,7 +1759,7 @@ OpenObserve 用四招联防把 S3 压力压到极低：
 1. **一致性哈希 + 本地 NVMe `time_lru` 缓存**：80%–95% 的日常热查询根本不碰 S3；
 2. **四级剪枝漏斗**：先用 PostgreSQL `file_list` 砍掉 99% 文件，再用 1 次 8 KB Range GET 的转置 `.bf` 筛掉 256 个文件，再用 `SimpleSelectPruner` 提前终止跳过 99% 历史文件；
 3. **列裁剪 + 页脚 Range GET**：哪怕真要回源 S3，也只拉取 SQL 用到的那 2–3 列字节区间；
-4. **S3 前缀配额与退避重试**：S3 自动按前缀分区提供约 3,500 PUT/s 与 5,500 GET/s 吞吐；不同 Stream 的写入自然分散在不同流前缀下（单个极热流在当前小时内仍会集中落在同一小时前缀，此时依赖客户端指数退避重试平稳消化偶发 `503 SlowDown`）。
+4. **S3 前缀配额与退避重试**：S3 自动按前缀分区提供约 3,500 PUT/s 与 5,500 GET/s 吞吐；不同 Stream 的写入自然分散在不同流前缀下（单个极热流在当前小时内仍会集中落在同一小时前缀，此时依赖客户端指数退避重试平稳消化偶发 `503 SlowDown` 限流响应）。
 
 ### Q8：Compactor 后台合并会不会产生严重的写放大，把 S3 PUT 费用和 CPU 烧光？
 
@@ -1751,14 +1772,14 @@ OpenObserve 用四招联防把 S3 压力压到极低：
 ### Q9：什么时候绝对不应该选 OpenObserve？
 
 架构师最重要的品质不是吹捧一项技术，而是**敢于划清不适用边界**：
-1. 你需要每秒上万 QPS、P99 < 20 ms 的面向 C 端用户的复杂全文搜索与相关性打分（选 Elasticsearch / OpenSearch / Meilisearch）；
-2. 你需要频繁对历史记录执行单行随机 `UPDATE` 或 `DELETE`（选 PostgreSQL / MySQL / TiDB）；
+1. 你需要每秒上万 QPS、P99 < 20 ms 的面向 C 端用户的复杂全文搜索与相关性打分（选 Elasticsearch / OpenSearch / 轻量级全文引擎 Meilisearch）；
+2. 你需要频繁对历史记录执行单行随机 `UPDATE` 或 `DELETE`（选 PostgreSQL / MySQL / 分布式事务数据库 TiDB）；
 3. 你的监控大盘包含数百个每 5 秒全体刷新、且强要求 10 ms 内返回的高频核心指标（核心热监控保留 Prometheus / VictoriaMetrics，把长期归档与日志/链路交给 OpenObserve）。
 
 ### Q10：现有公司跑着庞大的 ELK + Prometheus，如何低风险平滑迁移到 OpenObserve？
 
 切忌“一刀切直接停掉旧集群”，推荐经典的**三步双写灰度迁移法**：
-1. **第一步（零侵入双写 + 成本验证）**：在现有 Fluent Bit / Vector / OTel Collector / Prometheus 中增加一条并行的输出路由（Prometheus 直接加一行 `remote_write` URL，日志采集器加一条 OpenObserve HTTP/OTLP 输出），旧 ELK 照常运行，先把 100% 流量双写进 OpenObserve 跑 14 天，实测真实压缩比、S3 账单和查询延迟；
+1. **第一步（零侵入双写 + 成本验证）**：在现有 Fluent Bit / Vector / OTel（OpenTelemetry）Collector / Prometheus 中增加一条并行的输出路由（Prometheus 直接加一行 `remote_write` URL，日志采集器加一条 OpenObserve HTTP/OTLP 输出），旧 ELK 照常运行，先把 100% 流量双写进 OpenObserve 跑 14 天，实测真实压缩比、S3 账单和查询延迟；
 2. **第二步（仪表盘与告警切换）**：将现有 Grafana 的 Prometheus 数据源新增指向 OpenObserve 的 `/api/{org}/prometheus` 端点（配置基础认证/Token 后，绝大多数标准 PromQL 规则可直接复用，少数冷门语法建议回归验证），逐步把非核心业务排障和长周期（30 天至 180 天）历史日志查询切到 OpenObserve，同时将旧 Elasticsearch 的保留期从 30 天砍到 3 天，大幅削减 ELK 磁盘与节点账单；
 3. **第三步（彻底下线旧烟囱）**：待团队习惯 SQL + `match_all` 排障、VRL 脱敏与统一告警稳定运行 1–2 个月后，优雅下线旧 ELK 集群与独立链路组件，完成三合一收官。
 

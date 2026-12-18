@@ -6,7 +6,7 @@
 1. **小文件风暴**：Ingester 为了低延迟和防丢数据，每隔几十秒就会向 S3 刷出几 MB 的小 Parquet 文件，一天下来就是几万个碎文件，如何合并且不引发灾难性的写放大？
 2. **过期删数并发 404**：删除 30 天前的过期日志或已被合并的旧文件时，万一某台 Querier 正在读取这个文件，直接 `DELETE` S3 对象就会把线上查询炸出 `404 Not Found`，怎么保证安全？
 3. **热点查询回源税**：50 个研发同时开着“最近 1 小时报错大盘”每分钟自动刷新，如果每次都去 S3 拉取同样的文件，延迟和 S3 请求费都会爆表，多级缓存该怎么分层？
-4. **脏数据清洗与实时/定时告警**：日志里的手机号、银行卡怎么在落盘前安全脱敏？如何在不引入外部 Flink/Logstash 的情况下，既支持毫秒级关键字实时告警，又支持 5 分钟窗口聚合定时告警？
+4. **脏数据清洗与实时/定时告警**：日志里的手机号、银行卡怎么在落盘前安全脱敏？如何在不引入外部 Flink（分布式流计算引擎）/ Logstash 的情况下，既支持毫秒级关键字实时告警，又支持 5 分钟窗口聚合定时告警？
 
 这一篇，我们把这四块决定生产生死的拼图彻底拆解清楚。
 
@@ -17,7 +17,7 @@
 1. **写放大（Write Amplification）**：假设一个小时内分 10 次累计新写入 100 MB 原始数据（每次 10 MB）。如果后台压缩任务每来 10 MB 就把之前累积的旧文件重新读出来、解压、拼在一起再重新压缩写回 S3，累计写入总量就是 `10 + 20 + ... + 100 = 550 MB`——约 **5.5× 写放大**（若每次都重写整小时 100 MB 文件，则可达 10×）。写放大不仅消耗 CPU 和内存，在按 PUT 计费的对象存储上还会直接放大 API 费用。
 2. **LRU vs Time-LRU 缓存淘汰**：经典 **LRU（最近最少使用）** 只看谁最近被访问过；但在可观测性场景里，一次偶然的“查 6 个月前历史审计日志”如果把大量冷文件塞进缓存，会把正在被几十个大盘高频访问的“最近 1 小时热数据”全部挤出缓存（缓存污染）。**Time-LRU** 同时结合文件的**数据时间戳新鲜度**和访问热度，优先淘汰陈旧历史文件，天然克制一次性历史冷查带来的缓存污染。
 3. **两阶段延迟删除（Two-Phase Deletion / Grace Period）**：分布式系统删除共享文件的铁律——绝不“一步物理删除”，而是先在元数据目录里把文件逻辑摘除（让新查询不再看到它），等待一段足以覆盖所有在途长查询的**宽限期（Grace Period）**之后，再执行真正的物理 `DELETE`。
-4. **VRL（Vector Remap Language）**：由云原生日志采集器 Vector 社区打造的高性能、内存安全、强类型日志转换 DSL。与传统正则表达式或臃肿的 Logstash Grok 相比，VRL 在编译期就能校验语法和类型安全，运行在 Rust 内部几乎零序列化开销，执行速度比解释型脚本快一个数量级。
+4. **VRL（Vector Remap Language）**：由云原生日志采集器 Vector 社区打造的高性能、内存安全、强类型日志转换 DSL（领域特定语言）。与传统正则表达式或臃肿的 Logstash Grok（正则文本提取插件）相比，VRL 在编译期就能校验语法和类型安全，运行在 Rust 内部几乎零序列化开销，执行速度比解释型脚本快一个数量级。
 
 ---
 
@@ -45,6 +45,8 @@
           | (定时聚合查询)
   [ Scheduler 调度节点 ] ---> 定时告警状态机 (租约/静默/恢复/Incident)
 ```
+
+> **图注（首次出现术语速览）**：`QuickJS`（轻量级嵌入式 JavaScript 运行时引擎）；`Incident`（将同一根因引发的多条告警聚合而成的故障工单）。
 
 ---
 
@@ -115,7 +117,7 @@ Parquet 的 Footer（几 KB 到几十 KB）、Tantivy `.puffin` 的目录页脚�
 ### 3. 主力 L2 层：本地 NVMe / SSD 磁盘数据缓存（`ZO_DISK_CACHE_*`，默认开启）
 
 OpenObserve 默认**开启本地磁盘缓存**（`ZO_DISK_CACHE_ENABLED=true`），并且默认选用专为时序/日志优化的 **`time_lru`** 淘汰策略（`ZO_DISK_CACHE_STRATEGY=time_lru`）：
-- **自动容量规划**：`ZO_DISK_CACHE_MAX_SIZE=0`（默认）时，自动取本地挂载卷可用空间的 **50%** 且上限 **500 GB**，留足安全余量防写满宿主机磁盘；单台机器挂载多块高速 NVMe 盘时，还可通过 `ZO_DISK_CACHE_MULTI_DIR=dir1,dir2,dir3` 按文件哈希将不同文件分散存放在多块本地盘上（提升多盘并发 IOPS）。
+- **自动容量规划**：`ZO_DISK_CACHE_MAX_SIZE=0`（默认）时，自动取本地挂载卷可用空间的 **50%** 且上限 **500 GB**，留足安全余量防写满宿主机磁盘；单台机器挂载多块高速 NVMe 盘时，还可通过 `ZO_DISK_CACHE_MULTI_DIR=dir1,dir2,dir3` 按文件哈希将不同文件分散存放在多块本地盘上（提升多盘并发 IOPS，即每秒磁盘读写次数）。
 - **防大查询击穿与防冷数据污染**：
   - `ZO_DISK_CACHE_SKIP_SIZE`（默认最大缓存容量的 50%）：如果某条巨型全表查询一次需要扫描的总文件体积超过阈值，自动绕过磁盘缓存直读 S3，避免一条大查询把全节点热缓存洗空；
   - `ZO_DISK_CACHE_MAX_AGE_DAYS`（默认 0 不限，生产推荐按热查询窗口设为 `7` 或 `14`）：超过指定天数的陈旧历史文件直接从 S3 读取，不写入本地磁盘缓存，保护热数据不被偶发历史审计污染。
@@ -131,7 +133,7 @@ OpenObserve 的分布式查询 Leader 默认按 **`ZO_FEATURE_QUERY_PARTITION_ST
 
 ## 五、嵌入式 VRL 沙箱、QuickJS 与维表富化流水线
 
-在传统 ELK 架构里，想要把一条杂乱的 Nginx 访问日志解析成结构化字段、把里面的手机号做掩码脱敏、把噪音健康检查日志直接丢弃、再根据客户端 IP 补全城市与运营商信息，你不得不额外部署并维护一套沉重的 Logstash 或分布在全球几百台机器上的 Vector 配置文件——每次改一行脱敏规则都要走一遍漫长的 CI/CD 发布。
+在传统 ELK 架构里，想要把一条杂乱的 Nginx（主流开源 Web 反向代理服务器）访问日志解析成结构化字段、把里面的手机号做掩码脱敏、把噪音健康检查日志直接丢弃、再根据客户端 IP 补全城市与运营商信息，你不得不额外部署并维护一套沉重的 Logstash 或分布在全球几百台机器上的 Vector 配置文件——每次改一行脱敏规则都要走一遍漫长的 CI/CD（持续集成与持续发布）流程。
 
 OpenObserve 直接在服务端内置了可视化编排的 **Pipelines（数据处理流水线）**，支持三种执行时机：
 1. **实时写入流水线（Real-time Pipeline）**：在数据进入 Ingester 落盘 WAL 之前执行，支持过滤丢弃无用噪音日志（直接省下 S3 存储费！）、字段提取、敏感信息脱敏、动态路由到不同目标流；
@@ -142,20 +144,20 @@ OpenObserve 直接在服务端内置了可视化编排的 **Pipelines（数据�
 
 流水线支持两种脚本引擎：**VRL（Vector Remap Language，首选推荐：编译期完成语法与类型检查，运行时在 Rust 进程内直接解释执行编译后的 AST，每条记录仅需在 JSON 与 VRL `Value` 间做轻量内存转换，省去跨进程 RPC 开销）** 与 **嵌入式 QuickJS（满足熟悉 JavaScript 的研发，受 `js_function_max_execution_time_secs` 执行超时保护）**。
 
-这里有一个极易被忽视、却体现顶级安全工程素养的细节：**既然普通租户工程师可以在 Web UI 上自由编写 VRL 脚本并由 OpenObserve 服务端实时编译执行，如果攻击者写一段 VRL 调用 `http_request("http://169.254.169.254/latest/meta-data/")` 发起云元数据 SSRF 攻击，或者调用 `get_env_var("ZO_META_POSTGRES_DSN")` 窃取数据库密码怎么办？**
+这里有一个极易被忽视、却体现顶级安全工程素养的细节：**既然普通租户工程师可以在 Web UI（网页控制台）上自由编写 VRL 脚本并由 OpenObserve 服务端实时编译执行，如果攻击者写一段 VRL 调用 `http_request("http://169.254.169.254/latest/meta-data/")` 发起云元数据 SSRF（服务端请求伪造，诱导服务端探测内网敏感地址）攻击，或者调用 `get_env_var("ZO_META_POSTGRES_DSN")`（DSN 即数据库连接串）窃取数据库密码怎么办？**
 
 OpenObserve 在 VRL 编译期硬编码了一道**不可绕过的安全沙箱黑名单（`DENIED_VRL_FUNCTIONS`）**，从语法树阶段直接彻底封禁所有高危能力：
 - 禁止网络探测与 SSRF：`http_request`、`dns_lookup`、`reverse_dns`；
 - 禁止窥探宿主机环境：`get_env_var`、`get_hostname`；
 - 禁止读取宿主机任意文件：`parse_proto`、`encode_proto`、`validate_json_schema`，以及任何允许传入宿主机文件路径的命名参数（如 `parse_groks` 的 `alias_sources`、`parse_etld` 的 `psl`）。
 
-同时，为了满足合法的业务富化需求，OpenObserve 提供了安全的**维表机制（Enrichment Tables）**：包括全局内置的 MaxMind GeoIP 地址库（`GLOBAL_ENRICHMENT_TABLES`）以及租户自行上传的 CSV/流式维表（如 CMDB 主机归属表、错误码映射表）。VRL 脚本只需一行 `get_enrichment_table_record(...)` 就能在微秒内完成安全内存查表富化。
+同时，为了满足合法的业务富化需求，OpenObserve 提供了安全的**维表机制（Enrichment Tables）**：包括全局内置的 MaxMind GeoIP（主流 IP 地理位置库，`GLOBAL_ENRICHMENT_TABLES`）以及租户自行上传的 CSV（逗号分隔纯文本表格）/流式维表（如 CMDB 主机归属表、错误码映射表）。VRL 脚本只需一行 `get_enrichment_table_record(...)` 就能在微秒内完成安全内存查表富化。
 
 ---
 
 ## 六、统一告警引擎：实时告警 vs 定时告警
 
-告警是可观测性闭环的最后一环。传统“三烟囱”方案里，日志告警靠 ElastAlert、指标告警靠 Prometheus Alertmanager、链路告警又是一套规则，值班人员每天被三套互不相通的告警渠道轰炸。
+告警是可观测性闭环的最后一环。传统“三烟囱”方案里，日志告警靠 ElastAlert（Elasticsearch 告警工具）、指标告警靠 Prometheus Alertmanager（Prometheus 官方告警路由与降噪组件）、链路告警又是一套规则，值班人员每天被三套互不相通的告警渠道轰炸。
 
 OpenObserve 用同一套 `Alert` 数据模型统一覆盖 Logs、Metrics 和 Traces，并通过核心开关 `is_real_time: bool` 优雅地拆分成两条互补的执行路径：
 
@@ -171,7 +173,7 @@ OpenObserve 用同一套 `Alert` 数据模型统一覆盖 Logs、Metrics 和 Tra
 - **分布式租约防重复触发（Leases）**：多台 Scheduler 高可用部署时，通过分布式租约确保同一条定时告警在同一个评估周期内只执行一次、只发一条通知；
 - **静默窗口与维护期（Silence & Downtimes）**：防止故障持续期间每分钟连发 60 条重复短信轰炸值班手机；
 - **自动恢复通知（Auto-Recovery）**：当错误率回落至阈值以下时，自动发出“已恢复”通知闭环；
-- **事件聚合升级（Incidents）**：将同一根因引发的多条关联告警聚合成单一 Incident 工单，通过内置模板引擎一键推送至 Slack、PagerDuty、Opsgenie、Teams、钉钉、飞书、Email、Webhook 或 AWS SNS。
+- **事件聚合升级（Incidents）**：将同一根因引发的多条关联告警聚合成单一 Incident 工单，通过内置模板引擎一键推送至 Slack、PagerDuty、Opsgenie、Teams、钉钉、飞书、Email、Webhook（HTTP 事件回调接口）或 AWS SNS（云消息推送服务）。
 
 ---
 
@@ -184,6 +186,6 @@ OpenObserve 用同一套 `Alert` 数据模型统一覆盖 Logs、Metrics 和 Tra
 - **信号统一**：Logs / Metrics（列式快路径 + 原生 PromQL）/ Traces（GenAI 富化 + ServiceGraph）/ RUM 四维合一；
 - **生产治理**：防写放大 Compactor + 两阶段安全删数 + 多级缓存 + VRL 沙箱 + 实时/定时双模告警。
 
-理论和原理全部打通了，但真正要把 OpenObserve 部署到生产环境扛住每天几 TB 的流量，或者在系统设计面试中与资深架构师正面交锋，你还需要最后一份“**实战作战手册**”：单机/HA 集群/SuperCluster 到底怎么画拓扑？十几个核心 `ZO_*` 环境变量怎么调优？遇到小文件风暴、OOM、慢查询、元数据瓶颈怎么一针见血排查？OpenObserve 与 Elasticsearch、Loki、ClickHouse、VictoriaLogs 到底该怎么选？
+理论和原理全部打通了，但真正要把 OpenObserve 部署到生产环境扛住每天几 TB 的流量，或者在系统设计面试中与资深架构师正面交锋，你还需要最后一份“**实战作战手册**”：单机/HA 集群/SuperCluster 到底怎么画拓扑？十几个核心 `ZO_*` 环境变量怎么调优？遇到小文件风暴、OOM、慢查询、元数据瓶颈怎么一针见血排查？OpenObserve 与 Elasticsearch、Loki、ClickHouse、VictoriaLogs（轻量级高性能开源日志库）到底该怎么选？
 
 最后一篇，我们奉上压轴干货：[第 6 篇：生产部署拓扑、参数调优矩阵、故障排查与十大深度架构问答](./06-production-tuning-pitfalls-and-faq.md)。

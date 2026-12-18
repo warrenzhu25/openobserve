@@ -3,7 +3,7 @@
 上一篇末尾，我们留下了一个所有对象存储数据库都必须直面的尖锐矛盾：
 
 - **对象存储的脾气**：单次 `PUT` 延迟在 30 ms 至 100 ms，按请求次数计费，严禁高频写入几 KB 的小文件，只喜欢几十 MB 到几百 MB 的大块顺序上传。
-- **可观测性写入的现实**：成百上千台业务机器上的采集器（Fluent Bit、Vector、OpenTelemetry Collector、Prometheus）每秒都在疯狂发送成千上万批日志和指标，要求接口在 **几毫秒内返回 `200 OK`**；同时运维人员刚发布新版本，希望 **1 秒之内** 就能在控制台搜到刚打出来的最新报错日志；更关键的是，哪怕写入节点突然进程崩溃，已经返回 `200 OK` 的数据也绝不能凭空蒸发。
+- **可观测性写入的现实**：成百上千台业务机器上的采集代理（如 Fluent Bit、Vector、OpenTelemetry Collector、Prometheus）每秒都在疯狂发送成千上万批日志和指标，要求接口在 **几毫秒内返回 `200 OK`**；同时运维人员刚发布新版本，希望 **1 秒之内** 就能在控制台搜到刚打出来的最新报错日志；更关键的是，哪怕写入节点突然进程崩溃，已经返回 `200 OK` 的数据也绝不能凭空蒸发。
 
 如果直接写 S3，吞吐暴跌且小文件爆炸；如果只在内存攒够 128 MB 再写 S3，进程一崩就丢几分钟数据且热数据不可查。这一篇，我们就完整拆解 OpenObserve 是如何用一套 **LSM 风格四级写入流水线**，在“高吞吐、低延迟、不丢数据、实时可查、拒绝小文件”五个互相冲突的目标之间走钢丝并全部拿下的。
 
@@ -11,7 +11,7 @@
 
 ## 一、零门槛前置知识：现代写入引擎的三块基石
 
-如果你没有读过 RocksDB 或 LSM-Tree（Log-Structured Merge-Tree）论文，先通过三个日常比喻建立核心直觉：
+如果你没有读过 RocksDB（高性能嵌入式键值存储引擎）或 LSM-Tree（Log-Structured Merge-Tree）论文，先通过三个日常比喻建立核心直觉：
 
 ### 1. WAL（Write-Ahead Log，预写式日志）
 
@@ -19,7 +19,7 @@
 
 ### 2. MemTable（活跃内存表）与 Immutable（冻结只读表）
 
-数据写进 WAL 保底后，会同步写入内存中的 **MemTable**（在 OpenObserve 中，MemTable 底层直接存储 **Apache Arrow `RecordBatch`** 列式内存块）。为什么还要再分一个 **Immutable** 阶段？
+数据写进 WAL 保底后，会同步写入内存中的 **MemTable**（在 OpenObserve 中，MemTable 底层直接存储 **Apache Arrow `RecordBatch`**——由多列等长数组组成的内存列式数据批次）。为什么还要再分一个 **Immutable** 阶段？
 
 想象一下：当 MemTable 写满 64 MB 需要编码成 Parquet 写到磁盘时，编码和 Zstd 压缩可能需要几百毫秒。如果直接锁住 MemTable 等它刷完盘，这几百毫秒内所有新的 HTTP 写入请求都会被卡死！
 
@@ -35,13 +35,13 @@ LSM-Tree 的经典解法是**瞬间冻结切换**：把写满的旧 MemTable 标
 
 面对每秒数十万条日志的洪峰写入，不同开源方案的写入代价差异巨大：
 
-- **Elasticsearch**：每批文档进来，先写 Translog（WAL），再进内存缓冲，默认每秒执行一次 `Refresh` 生成新的 Lucene Segment 供搜索。为了维持近实时检索，写入节点必须同步扛住 **全字段分词、倒排索引构建、DocValues 生成、后台 Segment Merge 和 JVM 垃圾回收**。生产环境高吞吐写入时，CPU 往往率先被建索引打满，不得不额外在前面架设一套庞大的 Kafka + Logstash 集群削峰填谷。
+- **Elasticsearch**：每批文档进来，先写 Translog（WAL），再进内存缓冲，默认每秒执行一次 `Refresh`（刷新）生成新的 Lucene Segment（不可变索引分段）供搜索。为了维持近实时检索，写入节点必须同步扛住 **全字段分词、倒排索引构建、DocValues 生成、后台 Segment Merge 和 JVM 垃圾回收**。生产环境高吞吐写入时，CPU 往往率先被建索引打满，不得不额外在前面架设一套庞大的 Kafka（分布式消息队列）+ Logstash 集群削峰填谷。
 - **ClickHouse**：写入吞吐极高，但强依赖客户端自己攒成大批量（或开启 `async_insert` 服务端异步攒批）再提交；如果成百上千台业务机直接高频小批量同步直写，ClickHouse 很快会触发著名的 `Too many parts` 异常甚至拒绝写入。
 - **OpenObserve**：写入热路径只做轻量级 JSON 解析、Schema 校验、Snappy 压缩写 WAL 和内存 Arrow 追加，**把耗时的 Parquet 编码、大文件合并和重型索引构建全部推迟到后台异步执行**。单节点在轻量编码下即可承受高并发日志解析与缓冲，中小规模部署无需外挂 Kafka 即可直连采集器。
 
 | 维度 | Elasticsearch | ClickHouse | Grafana Loki | OpenObserve |
 | :--- | :--- | :--- | :--- | :--- |
-| 写入前置削峰依赖 | 生产常需 Kafka + Logstash | 需客户端攒批或 `async_insert` | 需 Promtail/Alloy 缓冲 | 内置本地 WAL + 内存背压熔断 |
+| 写入前置削峰依赖 | 生产常需 Kafka + Logstash | 需客户端攒批或 `async_insert` | 需 Promtail/Alloy（Grafana 采集代理）缓冲 | 内置本地 WAL + 内存背压熔断 |
 | 写入端 CPU 消耗 | 极高（全字段分词建倒排） | 中低（主键排序 + 压缩） | 低（按标签分桶压纯文本） | 低（轻量 Snappy + Arrow 追加） |
 | 动态 JSON 字段演进 | 支持，但易触发 Mapping 爆炸 | 较严格，JSON 列调优复杂 | 无结构化 Schema | 自动推导合并 + 宽表硬上限保护 |
 | 刚写入的数据可见性 | 默认 1 秒后（Refresh） | 立即（本地 Part） | 立即（查 Ingester 内存） | 立即（查询双路合并 MemTable/Immutable） |
@@ -81,6 +81,8 @@ LSM-Tree 的经典解法是**瞬间冻结切换**：把写满的旧 MemTable 标
      DB 健康检查(防孤儿) -> 本地小文件预合并 -> PUT S3 -> 登记 file_list
 ```
 
+> **图注（首次出现术语速览）**：`RwMap`（基于读写锁的并发哈希表）；`TTL`（Time To Live，生存时间，超时即触发轮转落盘）。
+
 这条流水线最核心的设计思想是**把“客户端响应延迟”与“对象存储落盘延迟”彻底解耦**：
 - **同步快路径（阶段 1 + 阶段 2）**：耗时仅几毫秒，数据安全写入本地 WAL 缓冲并进入内存 MemTable 后，立即返回 `200 OK`。
 - **异步刷盘路径（阶段 3 + 阶段 4）**：完全在后台线程池运行，积攒足够大的数据块再打包上传 S3，既榨干了列存压缩率，又把 S3 PUT 请求费压到了最低。
@@ -94,7 +96,7 @@ LSM-Tree 的经典解法是**瞬间冻结切换**：把写满的旧 MemTable 标
 ### 1. 工业级多协议全覆盖
 
 OpenObserve 的接入层（Axum HTTP + Tonic gRPC）原生兼容几乎所有主流可观测性采集生态，团队无需更换现有采集 Agent：
-- **日志协议**：原生 JSON / Multi / Elasticsearch `_bulk`、OTLP（HTTP Protobuf / HTTP JSON / gRPC，内建非法 UTF-8 字节清洗防止解析崩溃）、Splunk HEC、Grafana Loki Push、AWS Kinesis Firehose、GCP Pub/Sub、Datadog Logs。
+- **日志协议**：原生 JSON / Multi / Elasticsearch `_bulk`、OTLP（HTTP Protobuf 二进制序列化 / HTTP JSON / gRPC，内建非法 UTF-8 字符编码字节清洗防止解析崩溃）、Splunk HEC、Grafana Loki Push、AWS Kinesis Firehose（云流式投递服务）、GCP Pub/Sub（云消息队列）、Datadog Logs。
 - **指标协议**：Prometheus Remote Write（Snappy 压缩 Protobuf）、OTLP Metrics。
 - **链路与前端**：OTLP Traces、RUM 浏览器/移动端遥测上报。
 
@@ -102,16 +104,16 @@ OpenObserve 的接入层（Axum HTTP + Tonic gRPC）原生兼容几乎所有主�
 
 当突发流量（如线上服务死循环疯狂打错误日志，瞬间暴涨 50 倍）袭来时，最差的结局不是丢弃部分请求，而是写入节点被活活撑爆 OOM 或把本地磁盘写满导致整个进程挂死、连带影响其他健康租户。
 
-OpenObserve 在进入核心写入缓冲前设置了三道硬防线，任意一道触发立即返回 **`HTTP 503 Service Unavailable`**，把反压（Backpressure）精准传递回上游采集器（Fluent Bit / Vector 会自动在本地队列退避重试）：
+OpenObserve 在进入核心写入缓冲前设置了三道硬防线，任意一道触发立即返回 **`HTTP 503 Service Unavailable`**（服务暂不可用，指示客户端稍后退避重试），把反压（Backpressure）精准传递回上游采集器（Fluent Bit / Vector 会自动在本地队列退避重试）：
 
 1. **进程级 RSS 内存熔断器（`ZO_MEMORY_CIRCUIT_BREAKER_ENABLED`，默认 `false`，生产建议开启）**：实时监控进程实际物理内存占用，超过 `ZO_MEMORY_CIRCUIT_BREAKER_RATIO`（默认 `90`%）时触发熔断，回落至释放阈值以下后自动恢复。
 2. **MemTable 配额熔断器（默认常驻启用）**：检查全局原子指标 `INGEST_MEMTABLE_ARROW_BYTES`（所有活跃与冻结 MemTable 占用的 Arrow 字节总量）是否超过内存预算分配给 `MemoryConsumer::MemTable` 的配额。
-3. **零系统调用开销的磁盘空间熔断器（`ZO_DISK_CIRCUIT_BREAKER_ENABLED`，默认 `false`，生产建议开启）**：如果每次 HTTP 写入都调用一次操作系统 `statvfs` 检查本地 WAL 磁盘剩余空间，高并发下系统调用开销会非常可观。OpenObserve 的解法是后台每 **60 秒**异步刷新一次原子计数器 `NODE_DISK_TOTAL` 与 `NODE_DISK_USAGE`，写入热路径只做一次无锁原子读；阈值由 `ZO_DISK_CIRCUIT_BREAKER_THRESHOLD`（默认 `90`）控制：取值 `< 100` 时按已用百分比判定（如 `90` 即磁盘已用超过 90% 触发熔断）；取值 `≥ 100` 时按绝对剩余空间 MB 数判定。
+3. **零系统调用开销的磁盘空间熔断器（`ZO_DISK_CIRCUIT_BREAKER_ENABLED`，默认 `false`，生产建议开启）**：如果每次 HTTP 写入都调用一次操作系统 `statvfs`（查询挂载文件系统磁盘容量的系统调用）检查本地 WAL 磁盘剩余空间，高并发下系统调用开销会非常可观。OpenObserve 的解法是后台每 **60 秒**异步刷新一次原子计数器 `NODE_DISK_TOTAL` 与 `NODE_DISK_USAGE`，写入热路径只做一次无锁原子读；阈值由 `ZO_DISK_CIRCUIT_BREAKER_THRESHOLD`（默认 `90`）控制：取值 `< 100` 时按已用百分比判定（如 `90` 即磁盘已用超过 90% 触发熔断）；取值 `≥ 100` 时按绝对剩余空间 MB 数判定。
 
 ### 3. 动态 Schema 推导与两大“防脏数据”护栏
 
 每批 JSON 进来后，Schema 引擎自动扫描所有键值对，推导对应的 Apache Arrow 数据类型（`Int64`、`Float64`、`Boolean`、`Utf8` 等），并自动注入内部系统列：
-- **`_timestamp`**（`Int64`，微秒级 UTC 时间戳）：全局时间分区与排序基准；
+- **`_timestamp`**（`Int64`，微秒级 UTC 协调世界时时间戳）：全局时间分区与排序基准；
 - **`_o2_id`**（基于雪花算法 `SnowflakeIdGenerator` 生成的全局唯一行 ID）：用于精准分页与去重；
 - **`_o2_ingest_ts`**：服务端实际入库时间，便于排查采集端日志延迟。
 
@@ -123,7 +125,7 @@ OpenObserve 在进入核心写入缓冲前设置了三道硬防线，任意一�
   - `ZO_INGEST_ALLOWED_IN_FUTURE`（默认 **24 小时**）：超前当前时间 24 小时的未来记录被策略性丢弃。
   并且采用**记录级隔离丢弃**——同批次里的其他合法日志照常入库，绝不因为一条脏时间把整批请求全部拒掉。
 - **护栏二：宽表爆炸防护、嵌套拍平与类型冲突演进**
-  如果某段业务代码把动态请求 ID 或用户 UUID 当成了 JSON 的 Key（例如 `{"req_9f8a21...": "ok"}`），几分钟内就会制造出数万个列名，瞬间撑爆 Schema 缓存和 Parquet Footer。OpenObserve 强制执行 `ZO_COLS_PER_RECORD_LIMIT`（默认 **1,000 列**），单条记录字段数超限直接拦截并累加 `INGEST_ERRORS`（标签 `SCHEMA_CONFORMANCE_FAILED`）；同时按 `ZO_INGEST_FLATTEN_LEVEL`（默认 **3 层**）拍平嵌套 JSON，更深层结构自动序列化为 JSON 字符串保留。
+  如果某段业务代码把动态请求 ID 或用户 UUID（通用唯一识别码）当成了 JSON 的 Key（例如 `{"req_9f8a21...": "ok"}`），几分钟内就会制造出数万个列名，瞬间撑爆 Schema 缓存和 Parquet Footer。OpenObserve 强制执行 `ZO_COLS_PER_RECORD_LIMIT`（默认 **1,000 列**），单条记录字段数超限直接拦截并累加 `INGEST_ERRORS`（标签 `SCHEMA_CONFORMANCE_FAILED`）；同时按 `ZO_INGEST_FLATTEN_LEVEL`（默认 **3 层**）拍平嵌套 JSON，更深层结构自动序列化为 JSON 字符串保留。
   针对前文提到的字段类型冲突（如 `latency` 昨天是 `120` 今天变成 `"120ms"`）：在写入期 Schema 校验阶段，系统会尝试按已有列类型做安全转换或在开启宽化演化时将新文件列类型宽化为 `Utf8` 字符串；若遇到无法兼容的脏值则拒绝该记录并计入错误指标；跨文件查询时 DataFusion 再按宽化后的并集类型统一读取。此外，写入协议整体遵循 **At-least-once（至少一次）** 语义——当客户端遇到 `503` 或网络超时重试时，可能产生重复记录，需要业务侧幂等或利用 `_o2_id` 区分。
 
 ---
@@ -134,7 +136,7 @@ OpenObserve 在进入核心写入缓冲前设置了三道硬防线，任意一�
 
 ### 杀手锏一：`ProcessedBatch` 把 CPU 密集型转换移出串行消费循环
 
-早期的写入引擎通常这样写：HTTP 协程收到原始 JSON 字符串后，直接扔进一个 `mpsc` 通道，让后台唯一的消费协程负责把 JSON 转成 Arrow、压缩序列化，再写 WAL 和 MemTable。这种写法的致命瓶颈在于——**单条高流量 Stream 会彻底卡死在单个 CPU 核的 JSON 解析速度上**！
+早期的写入引擎通常这样写：HTTP 协程收到原始 JSON 字符串后，直接扔进一个 `mpsc`（Multi-Producer, Single-Consumer，多生产者单消费者）通道，让后台唯一的消费协程负责把 JSON 转成 Arrow、压缩序列化，再写 WAL 和 MemTable。这种写法的致命瓶颈在于——**单条高流量 Stream 会彻底卡死在单个 CPU 核的 JSON 解析速度上**！
 
 OpenObserve 反其道而行之：在多线程 HTTP/gRPC 工作线程上，并发把每批数据提前组装成 **`ProcessedBatch`**，里面同时包含：
 - `bytes_entries`：已经序列化好的 WAL 字节块；
@@ -150,7 +152,7 @@ OpenObserve 反其道而行之：在多线程 HTTP/gRPC 工作线程上，并发
 OpenObserve 把全局 `WRITERS` 拆分成多个独立分片桶（`Vec<RwMap<WriterKey, Arc<Writer>>>`），写入时按 `org_id` + `stream_name`（或结合线程 ID）计算 64 位哈希落入对应桶中。对于流量极其庞大的超级大流（例如全公司核心 API 网关日志），还支持将其隔离到独立的专属桶（`MEM_TABLE_INDIVIDUAL_STREAMS`），防止一条巨无霸流影响同桶其他小流的写入延迟。
 
 每个 `Writer` 内部包含极其简洁的核心状态：
-- `wal: Arc<RwLock<WalWriter>>`：本地 WAL 顺序写句柄；
+- `wal: Arc<RwLock<WalWriter>>`（线程安全共享读写锁包装的本地 WAL 顺序写句柄）；
 - `memtable: Arc<RwLock<MemTable>>`：内存活跃列存表；
 - `next_seq: AtomicU64`：无锁单调递增序列号；
 - `created_at: AtomicI64`：创建时间（用于 TTL 超时强制轮转）；
@@ -176,12 +178,14 @@ OpenObserve 把全局 `WRITERS` 拆分成多个独立分片桶（`Vec<RwMap<Writ
   +----------------------------------------------------------------+
 ```
 
+> **图注（首次出现术语速览）**：`sync_all()`（强制将文件内容与元数据同步刷落物理磁盘）；`BigEndian`（大端字节序，高位字节存于低地址，常用于网络协议与文件头）。
+
 写入每一帧数据时，有三个教科书级的系统工程细节：
 1. **单遍流式压缩 + CRC32 校验**：先在复用的缓冲区头部预留 8 字节占位（4B 校验和 + 4B 压缩长度），然后把 `Snappy FrameEncoder` 套在一个自定义的 `HasherWrapper` 上，数据只需在内存里流过**一遍**，同时完成 Snappy 压缩和压缩字节流的 CRC32 摘要计算，写完后回到偏移 `0` 处按大端序回填校验和与长度，彻底消除二次内存遍历。
 2. **缓冲区复用但强制 `shrink_to` 防“峰值记忆”**：如果某次写入偶发来了一个 50 MB 的超大批次，复用的 `Vec<u8>` 缓冲区会被瞬间撑大到 50 MB；而 Rust 的 `Vec::clear()` 只清零长度、**绝不释放底层容量**！如果不做处理，几百个 Writer 很快会造成几十 GB 的隐性内存滞留。OpenObserve 在每次 `write()` 开头都调用 `self.buffer.shrink_to(SOFT_MAX_BUFFER_LEN)`，用一行代码根除了长尾大包导致的堆内存膨胀。
-3. **Ack 时机与 `ZO_WAL_FSYNC_DISABLED` 的持久性权衡（极其重要）**：
+3. **Ack（写入确认应答）时机与 `ZO_WAL_FSYNC_DISABLED` 的持久性权衡（极其重要）**：
    - **默认同步写 WAL 后返回 `200 OK`**：默认 `ZO_WAL_WRITE_QUEUE_ENABLED=false`，HTTP 请求会等待 WAL 写入完成再返回 `200 OK`（若显式开启异步写队列模式，则入队即返回，吞吐更高但崩溃丢失窗口更大）。
-   - **默认关闭每帧 `fsync`（`ZO_WAL_FSYNC_DISABLED=true`）**：因为单机普通 SSD 的每秒 `fsync` 次数有限，如果每批日志都同步 `fsync`，写入吞吐会大幅下降。默认模式下仅文件头与轮转关闭时强制刷盘，常规帧依赖操作系统 Page Cache 顺序刷盘——在进程崩溃但宿主机未断电时，已 `write()` 进内核的数据均可回放恢复（但用户态 `ZO_WAL_WRITE_BUFFER_SIZE=16 KB` 缓冲中尚未提交给内核的尾部字节在 `SIGKILL` 强杀瞬间可能丢失）。
+   - **默认关闭每帧 `fsync`（强制内核将文件脏页刷入物理磁盘的系统调用，`ZO_WAL_FSYNC_DISABLED=true`）**：因为单机普通 SSD 的每秒 `fsync` 次数有限，如果每批日志都同步 `fsync`，写入吞吐会大幅下降。默认模式下仅文件头与轮转关闭时强制刷盘，常规帧依赖操作系统 Page Cache 顺序刷盘——在进程崩溃但宿主机未断电时，已 `write()` 进内核的数据均可回放恢复（但用户态 `ZO_WAL_WRITE_BUFFER_SIZE=16 KB` 缓冲中尚未提交给内核的尾部字节在 `SIGKILL` 强杀瞬间可能丢失）。
    - **宿主机物理断电场景**：在 `ZO_WAL_FSYNC_DISABLED=true` 时，内核缓冲区里最近几百毫秒到几秒的字节存在丢失窗口；且 Ingester 之间**不复制 WAL**，若本地盘彻底损坏则未上传数据会丢失。对金融审计等强持久性场景，可设 `ZO_WAL_FSYNC_DISABLED=false` + `ZO_WAL_DEDICATED_RUNTIME_ENABLED=true`，并配合 StatefulSet 持久卷 PVC 与上游采集器本地磁盘重试队列。
 
 当节点意外重启时，`ingester::init()` 会在**后台异步上下文**扫描 `wal` 目录，逐帧校验 CRC32（自动截断尾部未写完的半截损坏帧），把所有尚未落盘为 Parquet 的数据重新恢复并推送到 S3。哪怕本地 WAL 目录因为长期故障积压了上百万个文件，异步回放机制也绝不会卡住新流量的正常接入。
@@ -204,7 +208,7 @@ MemTable 不会无限制停留在内存里。以下任意一个条件满足时�
 2. **本地原子编码落盘**：由 `mem_dump_thread_num` 个后台协程消费路径队列，将 `Immutable` 里的多个 Arrow `RecordBatch` 合并编码为本地 `.tmp` 临时文件（Parquet 或多个冷小流合并打包的 Pack 格式）。只有当整个文件完整写入并刷盘后，才调用操作系统原子 **`fs::rename`** 将 `.tmp` 改名为正式的 `.parquet` 文件，随后才安全删除对应的旧 WAL 文件。如果在编码中途断电，重启时 `.tmp` 会被忽略，原始 WAL 依然完好无损。
 3. **后台批量推送 S3 与元数据登记**：
    上传协程每隔 **`ZO_FILE_PUSH_INTERVAL`（默认 2 秒）** 扫描本地已落盘的 Parquet 文件，执行以下严格顺序：
-   - **关键防呆：先做元数据 DB 健康检查（`file_list::health_check()`）**！如果此时元数据数据库（如 PostgreSQL）宕机或网络中断，上传任务宁可暂缓推送、让文件继续安全地待在 Ingester 本地盘上，从而**大幅降低**在 S3 留下无法被查询发现的“孤儿文件（Orphaned Files）”的风险（即便在极小概率的“S3 PUT 成功但 `file_list` 提交前进程崩溃”的 TOCTOU 窗口下，重启后仍会对同一对象键执行幂等重传并补齐登记）。
+   - **关键防呆：先做元数据 DB 健康检查（`file_list::health_check()`）**！如果此时元数据数据库（如 PostgreSQL）宕机或网络中断，上传任务宁可暂缓推送、让文件继续安全地待在 Ingester 本地盘上，从而**大幅降低**在 S3 留下无法被查询发现的“孤儿文件（Orphaned Files）”的风险（即便在极小概率的“S3 PUT 成功但 `file_list` 提交前进程崩溃”的 **TOCTOU**——检查与使用之间存在时间差——竞态窗口下，重启后仍会对同一对象键执行幂等重传并补齐登记）。
    - **本地小文件预合并与初始全文索引**：如果同分区短时间内产生了多个偏小的本地文件，先在本地预合并并按流配置按需生成初始 Tantivy 全文索引（而面向 256 个文件打包的转置 `.bf` 布隆过滤器则由后台 Compactor 统一构建）。
    - **严格提交顺序**：`PUT 数据文件至对象存储 S3` → `写入 file_list 元数据表` → `删除本地 Parquet 文件`。
 
@@ -214,7 +218,7 @@ MemTable 不会无限制停留在内存里。以下任意一个条件满足时�
 
 OpenObserve 用两招把绝大多数状态切换窗口的竞态条件严密收口：
 1. **双源并行查询**：只要查询时间范围覆盖了近期热窗口，Leader 不仅根据 `file_list` 把历史文件分给 Querier，还会同时把查询请求扇出给所有活跃的 Ingester。
-2. **基于单调递增 `memtable_id` 的内存快照去重**：每个 MemTable 创建时都被赋予全局单调递增的唯一编号 `memtable_id`（并编码在落盘文件元信息中）。Ingester 响应热查询时，先采集当前仍在活跃 `MemTable` 与 `IMMUTABLES` 中的 `memtable_ids` 集合，扫描本地尚未上传 S3 的 Parquet 文件时直接跳过已被内存读取过的 `memtable_id` 批次；而在本地 Parquet 登记进 `file_list` 之前绝不删除本地文件，确保不漏读（仅在 `file_list` 已提交但本地文件尚未 `unlink` 的毫秒级窗口内，理论存在极小概率的双端可见重叠，随后立即收敛）。
+2. **基于单调递增 `memtable_id` 的内存快照去重**：每个 MemTable 创建时都被赋予全局单调递增的唯一编号 `memtable_id`（并编码在落盘文件元信息中）。Ingester 响应热查询时，先采集当前仍在活跃 `MemTable` 与 `IMMUTABLES` 中的 `memtable_ids` 集合，扫描本地尚未上传 S3 的 Parquet 文件时直接跳过已被内存读取过的 `memtable_id` 批次；而在本地 Parquet 登记进 `file_list` 之前绝不删除本地文件，确保不漏读（仅在 `file_list` 已提交但本地文件尚未 `unlink` 移除目录项的毫秒级窗口内，理论存在极小概率的双端可见重叠，随后立即收敛）。
 
 ---
 
